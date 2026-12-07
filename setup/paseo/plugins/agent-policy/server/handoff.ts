@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type { PluginHandlerContext, PluginHookAgent } from "@getpaseo/plugin/server";
+import { DELEGATION_META } from "./delegation.ts";
 import type { Settings } from "./guard.ts";
 import type { Alert } from "./notify.ts";
 import { CLAUDE, GEMINI, allowedGeminiModel, overCap, pollWindowMs, type Usage } from "./policy.ts";
+import { READ_ONLY_META, isReadOnlyConfig } from "./readonly.ts";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 type PaseoAgentCreateOptions = Parameters<PaseoApi["agents"]["create"]>[0];
@@ -10,6 +13,7 @@ type PaseoTimelineRefetchOptions = Parameters<ReturnType<PaseoApi["agents"]["ref
 
 const COOLDOWN_MS = 30 * 60_000;
 const TICKET_HANDOFF_COOLDOWN_MS = 15 * 60_000;
+const MAX_HANDOFF_BRIEF_LENGTH = 16_000;
 const TICKET_REF_RE = /(?:([\w.-]+\/[\w.-]+))?#(\d+)/;
 const TRAILING_REPO_RE = /^\s+in\s+([\w.-]+\/[\w-]+(?:\.[\w-]+)*)(?![/\w-])/;
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
@@ -35,6 +39,7 @@ export interface HandoffProfileInput {
   readonly model?: string;
   readonly modeId?: string;
   readonly thinkingOptionId?: string;
+  readonly systemPrompt?: string;
   readonly featureValues?: Record<string, unknown>;
   readonly options?: Record<string, unknown>;
 }
@@ -48,6 +53,7 @@ export type ResolveTargetResult =
       readonly model: string;
       readonly modeId?: string;
       readonly thinkingOptionId?: string;
+      readonly systemPrompt?: string;
       readonly options?: Record<string, unknown>;
     }
   | { readonly ok: false; readonly reason: string };
@@ -86,7 +92,7 @@ export interface HandoffPaseoPort {
 
 export type HandoffOutcome =
   | { readonly status: "disabled" | "skipped" | "no_ticket" }
-  | { readonly status: "failed"; readonly ticket?: string }
+  | { readonly status: "failed" | "original_brief_unavailable"; readonly ticket?: string }
   | {
       readonly status: "loop_blocked" | "target_unavailable" | "profile_missing" | "create_failed";
       readonly ticket: string;
@@ -117,14 +123,19 @@ export function formatTicketRef(ref: TicketRef): string {
 }
 
 /** Builds the continuation prompt for a replacement agent on the given ticket. */
-export function buildHandoffPrompt(ref: TicketRef): string {
+export function buildHandoffPrompt(ref: TicketRef, brief?: string | null): string {
   if (!Number.isSafeInteger(ref.number) || ref.number <= 0) {
     throw new Error("Invalid ticket number for handoff prompt.");
   }
   if (ref.repo !== undefined && !REPO_RE.test(ref.repo)) {
     throw new Error("Invalid repository for handoff prompt.");
   }
-  return `Continue ${formatTicketRef(ref)}. Read the ticket comments and the branch diff.`;
+  const prompt = `Continue ${formatTicketRef(ref)}. Read the ticket comments and the branch diff.`;
+  if (!brief?.trim()) return prompt;
+  const excerpt = brief.length > MAX_HANDOFF_BRIEF_LENGTH
+    ? `${brief.slice(0, MAX_HANDOFF_BRIEF_LENGTH)}\n[Original brief truncated.]`
+    : brief;
+  return `${prompt}\n\nOriginal delegation brief\n\n${excerpt}`;
 }
 
 function clampHandoffMode(
@@ -145,17 +156,23 @@ export function resolveHandoffTarget(input: {
   readonly sourceModeId: string | null;
   readonly profiles: readonly HandoffProfileInput[];
   readonly settings: Settings;
+  readonly preserveReadOnly?: boolean;
 }): ResolveTargetResult {
   const { targetProvider, sourceModeId, profiles, settings } = input;
   const readOnly = sourceModeId === "plan";
   const configuredName =
     targetProvider === CLAUDE ? settings.handoff.claudeProfile : settings.handoff.geminiProfile;
-  const providerProfiles = profiles.filter((profile) => profile.provider === targetProvider);
+  const providerProfiles = profiles.filter(
+    (profile) => profile.provider === targetProvider && (!input.preserveReadOnly || isReadOnlyConfig(profile)),
+  );
   const findConfigured = () =>
     providerProfiles.find((profile) => profile.id === configuredName || profile.name === configuredName);
 
   let profile: HandoffProfileInput | undefined;
-  if (readOnly) {
+  if (input.preserveReadOnly) {
+    const preferred = targetProvider === CLAUDE ? "reviewer-claude" : "reviewer";
+    profile = findConfigured() ?? providerProfiles.find((entry) => entry.id === preferred) ?? providerProfiles[0];
+  } else if (readOnly) {
     const preferredReadOnly = targetProvider === CLAUDE ? "reviewer-claude" : "reviewer";
     profile =
       providerProfiles.find(
@@ -170,7 +187,9 @@ export function resolveHandoffTarget(input: {
   if (!profile) {
     return {
       ok: false,
-      reason: `No ${NAMES[targetProvider]} profile "${configuredName}" found in daemon config.`,
+      reason: input.preserveReadOnly
+        ? `No read-only ${NAMES[targetProvider]} profile found in daemon config.`
+        : `No ${NAMES[targetProvider]} profile "${configuredName}" found in daemon config.`,
     };
   }
 
@@ -200,6 +219,7 @@ export function resolveHandoffTarget(input: {
     model,
     modeId: clampHandoffMode(targetProvider, sourceModeId, profile.modeId),
     thinkingOptionId: modelChanged ? undefined : profile.thinkingOptionId,
+    ...(input.preserveReadOnly ? { systemPrompt: profile.systemPrompt } : {}),
     options: modelChanged ? undefined : profileOptions,
   };
 }
@@ -212,34 +232,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function resolveAgentTicketRef(
-  agent: PluginHookAgent,
-  metadata: Record<string, unknown>,
-  paseo: HandoffPaseoPort,
-): Promise<TicketRef | null> {
+function ticketFromMetadataOrTitle(agent: PluginHookAgent, metadata: Record<string, unknown>): TicketRef | null {
   const rawMetaTicket = metadata[HANDOFF_META.ticket];
   if (typeof rawMetaTicket === "string") {
     const parsed = parseTicketRef(rawMetaTicket);
     if (parsed) return parsed;
   }
 
-  if (typeof agent.title === "string") {
-    const parsed = parseTicketRef(agent.title);
-    if (parsed) return parsed;
-  }
+  return typeof agent.title === "string" ? parseTicketRef(agent.title) : null;
+}
 
+async function readOriginalPrompt(agentId: string, paseo: HandoffPaseoPort): Promise<string | null> {
   const page = await paseo.agents
-    .ref(agent.id)
+    .ref(agentId)
     .timeline.refetch({ direction: "after", limit: 10 })
     .catch(() => null);
   const firstUser = page?.entries.find(
     (entry) => entry.item.type === "user_message" && typeof entry.item.text === "string",
   );
-  if (firstUser && typeof firstUser.item.text === "string") {
-    return parseTicketRef(firstUser.item.text);
-  }
-
-  return null;
+  return firstUser?.item.text ?? null;
 }
 
 export interface HandoffManagerOptions {
@@ -252,7 +263,7 @@ export class HandoffManager {
 
   private readonly activeAgents = new Set<string>();
   private readonly completedAgents = new Set<string>();
-  private readonly pendingCreates = new Set<string>();
+  private readonly pendingCreates = new Map<string, { token: string; id: string } | null>();
   private readonly recentTicketHandoffs = new Map<string, number>();
 
   constructor(options: HandoffManagerOptions = {}) {
@@ -262,6 +273,18 @@ export class HandoffManager {
   /** True while this manager is creating a replacement agent for the given source agent id. */
   isPendingFrom(agentId: string): boolean {
     return this.pendingCreates.has(agentId);
+  }
+
+  /** Resolve forwarding metadata only from a replacement this manager is currently creating. */
+  replacementDelegation(metadata: Readonly<Record<string, unknown>> | undefined): string | undefined {
+    const from = metadata?.[HANDOFF_META.fromAgentId];
+    if (typeof from !== "string") return undefined;
+    const pending = this.pendingCreates.get(from);
+    return pending && pending.token === metadata?.[DELEGATION_META] ? pending.id : undefined;
+  }
+
+  hasHandedOff(agentId: string): boolean {
+    return this.completedAgents.has(agentId);
   }
 
   private pruneRecentTickets(nowMs: number): void {
@@ -274,12 +297,14 @@ export class HandoffManager {
 
   async handleLimit(input: {
     readonly agent: PluginHookAgent;
+    readonly delegationId?: string;
     readonly settings: Settings;
     readonly paseo: HandoffPaseoPort;
     readonly refreshTargetUsage: (targetProvider: typeof GEMINI | typeof CLAUDE) => Promise<HandoffTargetUsageState>;
     readonly notify: (alert: Alert) => void;
   }): Promise<HandoffOutcome> {
-    const { agent, settings, paseo, refreshTargetUsage, notify } = input;
+    const { agent, delegationId, settings, paseo, refreshTargetUsage, notify } = input;
+    const readOnlyAgent = delegationId !== undefined || agent.metadata[READ_ONLY_META] === true;
 
     if (!settings.handoff.enabled) {
       return { status: "disabled" };
@@ -302,7 +327,21 @@ export class HandoffManager {
         ? { ...agent.metadata, ...refreshed.agent.metadata }
         : agent.metadata;
 
-      const ticketRef = await resolveAgentTicketRef(agent, metadata, paseo);
+      const knownTicket = ticketFromMetadataOrTitle(agent, metadata);
+      const originalPrompt = readOnlyAgent || !knownTicket ? await readOriginalPrompt(agent.id, paseo) : null;
+      const ticketRef = knownTicket ?? (originalPrompt ? parseTicketRef(originalPrompt) : null);
+      if (readOnlyAgent && !originalPrompt?.trim()) {
+        notify({
+          title: "Handoff skipped: original brief unavailable",
+          body: "Inspect the original child and supply its review or exploration brief to start a replacement.",
+          key: `handoff:missing-brief:${agent.id}`,
+          cooldownMs: COOLDOWN_MS,
+          priority: 4,
+          tags: ["warning"],
+          agentId: agent.id,
+        });
+        return { status: "original_brief_unavailable", ticket: ticketRef ? formatTicketRef(ticketRef) : undefined };
+      }
       if (!ticketRef) {
         notify({
           title: "Handoff skipped: no ticket ref",
@@ -385,6 +424,7 @@ export class HandoffManager {
         sourceModeId,
         profiles,
         settings,
+        preserveReadOnly: readOnlyAgent,
       });
 
       if (!target.ok) {
@@ -402,7 +442,7 @@ export class HandoffManager {
 
       let prompt: string;
       try {
-        prompt = buildHandoffPrompt(ticketRef);
+        prompt = buildHandoffPrompt(ticketRef, readOnlyAgent ? originalPrompt : null);
       } catch (error) {
         notify({
           title: `Handoff failed for ${ticketText}`,
@@ -416,11 +456,13 @@ export class HandoffManager {
         return { status: "failed", ticket };
       }
 
+      const forwarding = delegationId ? { token: randomUUID(), id: delegationId } : null;
       const createOptions: PaseoWorkspaceAgentCreateOptions = {
         config: {
           provider: `${target.provider}/${target.model}`,
           ...(target.modeId !== undefined ? { modeId: target.modeId } : {}),
           ...(target.thinkingOptionId !== undefined ? { thinkingOptionId: target.thinkingOptionId } : {}),
+          ...(target.systemPrompt !== undefined ? { systemPrompt: target.systemPrompt } : {}),
           ...(target.options !== undefined ? { options: target.options } : {}),
         },
         title: `Continue ${ticket}`,
@@ -432,10 +474,11 @@ export class HandoffManager {
           [HANDOFF_META.ticket]: ticket,
           [HANDOFF_META.profile]: target.profileId,
           [HANDOFF_META.depth]: depth + 1,
+          ...(forwarding ? { [DELEGATION_META]: forwarding.token } : {}),
         },
       };
 
-      this.pendingCreates.add(agent.id);
+      this.pendingCreates.set(agent.id, forwarding);
       let created: { readonly id: string };
       try {
         created = agent.workspaceId

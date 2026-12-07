@@ -249,7 +249,7 @@ test("maps Gemini -> Claude fallback by role and applies matching Claude profile
     }),
   );
   assert.equal(orchestrator.config.provider, "claude");
-  assert.equal(orchestrator.config.model, "claude-opus-5-5");
+  assert.equal(orchestrator.config.model, "claude-sonnet-5-5");
   assert.equal(orchestrator.config.modeId, "default");
 
   const reviewerOriginal: AgentConfig = {
@@ -594,7 +594,7 @@ test("claude-only routes roles through claudeByRole below cap and blocks at cap 
     }),
   );
   assert.equal(orchestrator.config.provider, "claude");
-  assert.equal(orchestrator.config.model, "claude-opus-5-5");
+  assert.equal(orchestrator.config.model, "claude-sonnet-5-5");
 
   const reviewer = decide(
     input({

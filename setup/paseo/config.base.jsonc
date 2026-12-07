@@ -55,7 +55,7 @@
         "provider": "claude",
         "model": "claude-opus-5-5",
         "modeId": "plan",
-        "thinkingOptionId": "high",
+        "thinkingOptionId": "medium",
         "notes": "Plans a change and writes the implementer brief. Reads code, edits nothing."
       },
       {

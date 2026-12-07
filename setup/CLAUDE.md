@@ -30,6 +30,9 @@
 - Subagents (Agent tool): allowlist only — security-reviewer with model: opus for auth, secrets or exposed infra; web-fetch; and Explore with model: haiku only when Paseo is down. Do not use any other agent type.
 - For non-Claude agents, always use Antigravity CLI (agy, Paseo provider antigravity). Never use Gemini CLI (gemini, ~/.gemini/settings.json, GEMINI.md).
 - One task per session. When a task is done, tell me to /clear; offer /handoff only for unfinished work (when the context is full or the session limit is near).
+- Models: the main session runs Sonnet. Spec work (grilling, `/wayfinder` charting, `/to-spec`, `/to-tickets`) starts with `claude --model opus`. Never run `/model <name>` without the session-only key `s`; it saves a new default.
+- Run `security-reviewer` once per branch, before the PR, not after each change.
+- When the Claude 5-hour window is at 70 % or more, the main session only orchestrates. Build and Explore go to agy.
 <!-- /claude-only -->
 
 <!-- orchestrator -->
@@ -39,10 +42,10 @@
 - Reading and building go to agy through Paseo profiles; see `implement-spec`.
 - When a skill says sub-agent or background agent: reading, research or design alternatives → Paseo `explorer`. Building → Paseo `implementer` in its own worktree. Use the Agent tool only for `security-reviewer`, `web-fetch`, and `Explore` when Paseo is down.
 - `create_agent` has no profile parameter. Copy the fields of a profile from `list_profiles`.
-- Do it yourself when the change is small, when explaining it costs more than doing it, or when it needs judgment during the work.
-- After you start a Paseo agent, wait for its finish notification. Do not poll its status.
+- As orchestrator, edit at most 2 files yourself and do no `ready-for-agent` ticket work. All `ready-for-agent` ticket work goes to the Paseo `implementer`. Exceptions: `ready-for-human` tickets, and rule, config and doc text that needs judgment during the work.
+- After you start a Paseo agent, wait for its finish notification or Agent Policy result. Do not poll its status.
 - A Paseo agent that edits files works in its own Paseo worktree and never commits on `master` or `main`. Re-run the check and review its diff before you merge its branch.
-- Each read-only Paseo agent (`explorer`, `reviewer`, `reviewer-claude`) runs in its own Paseo worktree from the branch it reads. After you read a read-only agent's result, archive its workspace.
+- Each read-only Paseo agent (`explorer`, `reviewer`, `reviewer-claude`) runs in its own Paseo worktree from the branch it reads. For a same-daemon, single-turn launch, set `notifyOnFinish: false` and `labels: { "agent-policy.forwardResult": "true" }` to receive the Agent Policy result. After you read it, archive the workspace.
 <!-- /orchestrator -->
 
 ## Shell on Windows

@@ -267,10 +267,10 @@ test("Antigravity at exact weekly cap (90%) delegates to Claude", async () => {
   }
 });
 
-test("Claude at exact 5h cap (85%) delegates to Antigravity", async () => {
+test("Claude at exact 5h cap (70%) delegates to Antigravity", async () => {
   const harness = await setupCreateBefore({
     geminiRemaining: { fiveHour: 0.8, weekly: 0.8 },
-    claudeUsed: { fiveHourPct: 85, weeklyPct: 20 },
+    claudeUsed: { fiveHourPct: 70, weeklyPct: 20 },
   });
   try {
     const implementer = await harness.create("implementer-claude");
@@ -279,7 +279,7 @@ test("Claude at exact 5h cap (85%) delegates to Antigravity", async () => {
     assert.equal(implementer.config.modeId, "accept-edits");
     assert.equal(implementer.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
     assert.equal(implementer.metadata["agent-policy.fallbackFrom"], "claude");
-    assert.match(String(implementer.metadata["agent-policy.reason"] ?? ""), /5h window at 85% \(cap 85%\)/);
+    assert.match(String(implementer.metadata["agent-policy.reason"] ?? ""), /5h window at 70% \(cap 70%\)/);
     assert.equal(implementer.metadata["agent-policy.model"], "gemini-4-hydrogen");
   } finally {
     harness.cleanup();
@@ -307,7 +307,7 @@ test("Claude at exact weekly cap (80%) delegates to Antigravity", async () => {
 test("Usage just below cap keeps the requested provider without fallback", async () => {
   const harness = await setupCreateBefore({
     geminiRemaining: { fiveHour: 0.11, weekly: 0.11 },
-    claudeUsed: { fiveHourPct: 84, weeklyPct: 79 },
+    claudeUsed: { fiveHourPct: 69, weeklyPct: 79 },
   });
   try {
     const agy = await harness.create("implementer");

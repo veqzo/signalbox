@@ -53,6 +53,7 @@ export function agyJson(
 
 export function createPluginHarness(options: {
   settings?: Settings;
+  settingsInvalid?: boolean;
   claudeUsage?: () => {
     fiveHourPct: number;
     weeklyPct: number;
@@ -72,7 +73,9 @@ export function createPluginHarness(options: {
   const settingsNow = options.settings ?? makeSettings();
   const server = {
     registerSettings: () => ({
-      read: async () => ({ status: "ready", revision: "1", values: settingsNow }),
+      read: async () => options.settingsInvalid
+        ? { status: "invalid" }
+        : { status: "ready", revision: "1", values: settingsNow },
       subscribe: () => () => {},
     }),
     handle: (contract: { name: string }, handler: (input: unknown, ctx: unknown) => Promise<unknown>) => {

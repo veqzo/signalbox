@@ -23,6 +23,7 @@
     { "name": "to-spec", "path": "skills/engineering/to-spec" },
     { "name": "to-tickets", "path": "skills/engineering/to-tickets" },
     { "name": "triage", "path": "skills/engineering/triage" },
+    { "name": "wayfinder", "path": "skills/engineering/wayfinder", "patch": "_patches/wayfinder.patch" },
     { "name": "writing-for-agents", "path": "skills/productivity/writing-for-agents" }
   ]
 }

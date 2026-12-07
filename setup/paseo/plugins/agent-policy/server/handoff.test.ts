@@ -1224,6 +1224,9 @@ test("agent.permission.before answers all read-only agent requests using workspa
     const fakePaseo = {
       agents: {
         ref: (agentId: string) => ({
+          async refresh() {
+            return null;
+          },
           async respondToPermission(opts: { requestId: string; response: Record<string, unknown> }) {
             responses.push({ agentId, ...opts });
           },

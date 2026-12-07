@@ -45,12 +45,25 @@ An agent is read-only when it runs in `auto` or `plan` mode and its `systemPromp
 
 - Every other request (writes, edits, sub-agents, non-`check` commands, variables/script blocks such as `$files = ...` or `ForEach-Object { ... }`, `plan`/`question`/`mode` prompts) is denied at once with a hint explaining what to use instead. The check is not a sandbox: `rg` still searches files that are not git-ignored. Keep secrets out of review worktrees.
 
+### Quiet read-only delegations
+
+For a same-daemon, single-turn `reviewer`, `reviewer-claude`, or `explorer` child, pass these extra fields to `create_agent`:
+
+```json
+{
+  "notifyOnFinish": false,
+  "labels": { "agent-policy.forwardResult": "true" }
+}
+```
+
+Copy the read-only profile settings, including its system prompt. Paseo suppresses native finish, error, and permission notifications for this launch. Agent Policy queues one result or actionable status for the parent. It also alerts the parent when a permission response fails and the request is still pending. If quota handoff starts a replacement, a read-only profile on the other provider reports for the original delegation. Deduplication lasts for the running plugin instance.
+
 ### Roles
 
 `agent.create.before` detects each non-internal agent's role (`orchestrator`, `implementer`, `explorer`, `reviewer`, or `unknown`) and stores it in `agent-policy.role` metadata (overwriting any caller-supplied value):
 
 - **Role detection**: matches the original `request.config` against `agentProfiles` by `provider`, `model`, and trimmed `systemPrompt`, breaking ties by `modeId` and `thinkingOptionId` (returning `unknown` if tied candidates map to different roles). Profile ids map as `explorer`, `orchestrator`, `implementer*`, `reviewer*`, else `unknown`. For plugin-initiated handoff replacements with no profile match, the role comes from `agent-policy.handoffProfile` (profile id).
-- **Role fallback map**: when an Antigravity agent falls back to Claude, `fallback.claudeByRole[role]` (default: `orchestrator` → `claude-opus-5-5`, `implementer` → `claude-sonnet-5-5`, `explorer` → `claude-haiku-5-5`, `reviewer` → `reviewer-claude`) is used before `fallback.claudeModel` (used for `unknown` or unset entries). If a Claude profile with that id exists, its `model`, `modeId` (clamped: `bypassPermissions` → `acceptEdits`, source `plan` stays `plan`), `thinkingOptionId`, and `systemPrompt` are applied; otherwise the value is used as a Claude model id. `agent-policy.readOnly` is computed on the final config so a `reviewer` falling back to `reviewer-claude` keeps read-only auto-approval.
+- **Role fallback map**: when an Antigravity agent falls back to Claude, `fallback.claudeByRole[role]` (default: `orchestrator` → `claude-sonnet-5-5`, `implementer` → `claude-sonnet-5-5`, `explorer` → `claude-haiku-5-5`, `reviewer` → `reviewer-claude`) is used before `fallback.claudeModel` (used for `unknown` or unset entries). If a Claude profile with that id exists, its `model`, `modeId` (clamped: `bypassPermissions` → `acceptEdits`, source `plan` stays `plan`), `thinkingOptionId`, and `systemPrompt` are applied; otherwise the value is used as a Claude model id. `agent-policy.readOnly` is computed on the final config so a `reviewer` falling back to `reviewer-claude` keeps read-only auto-approval.
 - **Worker tool guard**: `agent.open.before` (`reason === "create"` with `paseo.parent-agent-id`) and `workspace.create.before` (`callerAgentId`) refresh the caller agent and reject requests from worker roles (`implementer`, `explorer`, `reviewer`) with a priority 4 alert. If refreshing the caller fails, the hook logs a warning and does not block.
 - **Known gap**: Paseo has no plugin hook for `respond_to_permission`, so workers are only guarded against answering permissions via their profile prompt.
 
@@ -59,6 +72,7 @@ An agent is read-only when it runs in `auto` or `plan` mode and its `systemPromp
 - Antigravity (`agy`): `agy usage --json` in `os.homedir()` with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, every `pollSeconds` (default 600). `geminiUsageGroups` matches a literal part of the group name (default `gemini`).
 - Third-party usage: parses the "Claude and GPT models" group (`3p-5h`, `3p-weekly`) separately as `thirdParty`. If a third-party percentage increases between two successful polls, sends a priority 4 alert (`Antigravity used Claude/GPT quota`).
 - Switch hint: when Gemini 5h or weekly usage reaches `switchHintPct` (default 85%), sends one notification per reset window (`Google account near limit`).
+- Pace alert: when Gemini weekly usage exceeds an even pace through the week by more than `paceMarginPct` (default 15%, 0 disables), sends at most one notification per day (`Gemini ahead of weekly pace`).
 - Claude: `paseo.providers.listUsage()` (the Paseo usage report), refreshed in hooks when older than one interval.
 - Values older than two intervals and values from limit messages show as "estimate".
 - Cap alerts: one alert per provider per capped period. Fallback alerts from a capped provider are suppressed during the period. The period ends when a fresh reading shows the provider below its cap after the reset (or 1 hour after the start when no reset time is known). Without fresh readings, the period ends once that point has passed and usage has been unavailable for 1 hour, so a broken usage source cannot suppress alerts forever. The state is kept in `plugin-settings/agent-policy/cap-state.json` under the Paseo home, so a restart does not send the alert again.
@@ -70,10 +84,11 @@ Settings > Plugins > Agent policy on any client of the host (or Command Center: 
 | Key | Default |
 | --- | --- |
 | `providerMode` | `"auto"` (`"auto" \| "claude-only" \| "antigravity-only"`; single-provider modes block at cap with one ntfy reset alert and no fallback) |
-| `caps` | Antigravity 90 % / 90 %, Claude 85 % (5h) / 80 % (weekly) |
-| `fallback` | on, `claude-sonnet-5-5` and `gemini-4-hydrogen`, plus `claudeByRole` (`orchestrator: claude-opus-5-5`, `implementer: claude-sonnet-5-5`, `explorer: claude-haiku-5-5`, `reviewer: reviewer-claude`) |
+| `caps` | Antigravity 90 % / 90 %, Claude 70 % (5h) / 80 % (weekly) |
+| `fallback` | on, `claude-sonnet-5-5` and `gemini-4-hydrogen`, plus `claudeByRole` (`orchestrator: claude-sonnet-5-5`, `implementer: claude-sonnet-5-5`, `explorer: claude-haiku-5-5`, `reviewer: reviewer-claude`) |
 | `geminiModels` | `["gemini-4-hydrogen", "gemini-4-neon", "gemini-pro-orchestrator-neon"]` |
 | `switchHintPct` | `85` |
+| `paceMarginPct` | `15` (0 = off) |
 | `pollSeconds` | `600` (60-3600) |
 | `geminiUsageGroups` | `"gemini"` |
 | `handoff` | off (`enabled: false`), `claudeProfile: "implementer-claude"`, `geminiProfile: "implementer"`, optional `claudeModel` / `geminiModel` overrides |

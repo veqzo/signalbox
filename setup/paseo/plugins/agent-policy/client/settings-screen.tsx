@@ -51,7 +51,9 @@ function describeThirdParty(thirdParty: ThirdPartyView): string | null {
 }
 
 function parseIntInRange(text: string, min: number, max: number): number | null {
-  const value = Number(text.trim());
+  const trimmed = text.trim();
+  if (trimmed === "") return null;
+  const value = Number(trimmed);
   return Number.isInteger(value) && value >= min && value <= max ? value : null;
 }
 
@@ -142,13 +144,15 @@ const PROVIDER_MODE_OPTIONS: { readonly label: string; readonly value: ProviderM
 ];
 
 function CapsAndPolicySection({ settings }: { settings: Ready }) {
-  const { providerMode, caps, fallback, pollSeconds, switchHintPct, geminiUsageGroups, geminiModels } = settings.values;
+  const { providerMode, caps, fallback, pollSeconds, switchHintPct, paceMarginPct, geminiUsageGroups, geminiModels } =
+    settings.values;
   const [draft, setDraft] = useState({
     geminiFive: String(caps.gemini.fiveHourPct),
     geminiWeek: String(caps.gemini.weeklyPct),
     claudeFive: String(caps.claude.fiveHourPct),
     claudeWeek: String(caps.claude.weeklyPct),
     switchHint: String(switchHintPct),
+    paceMargin: String(paceMarginPct),
     pollSeconds: String(pollSeconds),
     geminiUsageGroups,
     geminiModels: geminiModels.join(", "),
@@ -164,6 +168,7 @@ function CapsAndPolicySection({ settings }: { settings: Ready }) {
     const claudeFive = parseIntInRange(draft.claudeFive, 1, 100);
     const claudeWeek = parseIntInRange(draft.claudeWeek, 1, 100);
     const switchHint = parseIntInRange(draft.switchHint, 1, 100);
+    const paceMargin = parseIntInRange(draft.paceMargin, 0, 100);
     const poll = parseIntInRange(draft.pollSeconds, 60, 3600);
     const models = parseModels(draft.geminiModels);
     const groups = draft.geminiUsageGroups.trim();
@@ -178,6 +183,10 @@ function CapsAndPolicySection({ settings }: { settings: Ready }) {
       switchHint === null
     ) {
       setError("Enter whole numbers from 1 to 100 for percentages.");
+      return;
+    }
+    if (paceMargin === null) {
+      setError("Enter a whole number from 0 to 100 for Gemini pace margin.");
       return;
     }
     if (poll === null) {
@@ -197,6 +206,7 @@ function CapsAndPolicySection({ settings }: { settings: Ready }) {
           claude: { fiveHourPct: claudeFive, weeklyPct: claudeWeek },
         },
         switchHintPct: switchHint,
+        paceMarginPct: paceMargin,
         pollSeconds: poll,
         geminiUsageGroups: groups,
         geminiModels: models,
@@ -230,6 +240,12 @@ function CapsAndPolicySection({ settings }: { settings: Ready }) {
           hint="Notify once per reset window when Gemini usage reaches this percentage."
           initialValue={draft.switchHint}
           onChangeText={field("switchHint")}
+        />
+        <SettingsInput
+          label="Gemini pace margin (%)"
+          hint="Notify once per day when Gemini weekly usage exceeds even pace by this percentage (0 disables)."
+          initialValue={draft.paceMargin}
+          onChangeText={field("paceMargin")}
         />
         <SettingsInput
           label="Poll interval (seconds)"

@@ -73,6 +73,7 @@ export class Guard {
   claude: Usage | undefined;
   authBlocked = false;
   readonly sentSwitchHints = new Set<string>();
+  readonly sentPaceAlerts = new Set<string>();
   private authRecheckCooldownUntil: number | null = null;
   private geminiPoll: Promise<AgyReport> | null = null;
   private claudePoll: Promise<void> | null = null;
@@ -127,6 +128,7 @@ export class Guard {
           this.thirdParty = null;
           this.lastSuccessfulThirdParty = null;
           this.sentSwitchHints.clear();
+          this.sentPaceAlerts.clear();
           return report;
         }
         if (!report.gemini.error) {

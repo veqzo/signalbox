@@ -271,6 +271,40 @@ export function collectSwitchHints(usage: Usage | undefined, switchHintPct: numb
   return hints;
 }
 
+export interface PaceAlert {
+  key: string;
+  usedPct: number;
+  expectedPct: number;
+  resetsAt: string;
+}
+
+const WEEK_MS = 7 * 86_400_000;
+
+/**
+ * Returns at most one pace alert per day of the Gemini week when weekly usage
+ * exceeds an even pace through the week by more than `marginPct`. Mutates
+ * `sentKeys` so the same day notifies only once.
+ */
+export function collectPaceAlerts(
+  usage: Usage | undefined,
+  marginPct: number,
+  sentKeys: Set<string>,
+  nowMs: number,
+): PaceAlert[] {
+  if (marginPct <= 0 || !usage || usage.error || usage.weeklyPct === null || !usage.weeklyResetsAt) {
+    return [];
+  }
+  const resetMs = Date.parse(usage.weeklyResetsAt);
+  if (Number.isNaN(resetMs)) return [];
+  const elapsed = Math.min(WEEK_MS, Math.max(0, WEEK_MS - (resetMs - nowMs)));
+  const expectedPct = (elapsed / WEEK_MS) * 100;
+  if (usage.weeklyPct <= expectedPct + marginPct) return [];
+  const key = `pace:${usage.weeklyResetsAt}:${Math.floor(elapsed / 86_400_000)}`;
+  if (sentKeys.has(key)) return [];
+  sentKeys.add(key);
+  return [{ key, usedPct: usage.weeklyPct, expectedPct, resetsAt: usage.weeklyResetsAt }];
+}
+
 /**
  * Returns a description when any third-party (Claude/GPT) window increased
  * between two successful polls, or null otherwise (including on the first poll).

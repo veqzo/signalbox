@@ -5,6 +5,7 @@ import type {
   PluginHandlerContext,
   PluginHookAgent,
   PluginHookContext,
+  PluginTurnOutcome,
   PluginServerContext,
 } from "@getpaseo/plugin/server";
 import { windowFromUsedPct } from "@getpaseo/plugin/server/usage";
@@ -19,6 +20,16 @@ import {
   type HandoffProfileOption,
 } from "./shared/rpc.ts";
 import { Guard, policySettings, withTimeout, type ExecFn, type Settings } from "./server/guard.ts";
+import {
+  DELEGATION_META,
+  FORWARD_RESULT_LABEL,
+  PERMISSION_CHECK_DELAY_MS,
+  ParentReports,
+  PermissionFollowUps,
+  recoverForwardedDelegation,
+  savedDelegationId,
+  terminalMessage,
+} from "./server/delegation.ts";
 import { HANDOFF_META, HandoffManager } from "./server/handoff.ts";
 import { createNotifier, type Alert } from "./server/notify.ts";
 import {
@@ -53,6 +64,7 @@ import {
   type WorkerAction,
 } from "./server/roles.ts";
 import {
+  collectPaceAlerts,
   collectSwitchHints,
   detectThirdPartyIncrease,
   isLimitMessage,
@@ -163,7 +175,7 @@ async function checkWorkerBlock(
 
 export default function contribute(
   server: PluginServerContext,
-  deps?: { exec?: ExecFn; now?: () => number; paseoHome?: string },
+  deps?: { exec?: ExecFn; now?: () => number; paseoHome?: string; permissionCheckDelayMs?: number },
 ) {
   try {
     migrateHostSettingsFile(deps?.paseoHome);
@@ -178,6 +190,13 @@ export default function contribute(
   const nowDate = () => new Date(clock());
   const guard = new Guard(deps?.exec, clock);
   const handoff = new HandoffManager({ now: clock });
+  const optedInAgents = new Map<string, string>();
+  const activeDelegationTurns = new Set<string>();
+  const parentReports = new ParentReports();
+  const permissionFollowUps = new PermissionFollowUps(
+    deps?.permissionCheckDelayMs ?? PERMISSION_CHECK_DELAY_MS,
+    parentReports,
+  );
   const paseoHome = deps?.paseoHome ?? defaultPaseoHome();
   const notifier = createNotifier(server, clock, {
     stateFile: path.join(paseoHome, "plugin-settings", "agent-policy", "cap-state.json"),
@@ -303,6 +322,16 @@ export default function contribute(
           tags: ["warning"],
         });
       }
+      for (const alert of collectPaceAlerts(guard.gemini, values.paceMarginPct, guard.sentPaceAlerts, clock())) {
+        notify({
+          title: "Gemini ahead of weekly pace",
+          body: `Gemini week at ${Math.round(alert.usedPct)}% vs ${Math.round(alert.expectedPct)}% expected. Let builds wait or use implementer-claude.`,
+          key: alert.key,
+          cooldownMs: 0,
+          priority: 3,
+          tags: ["warning"],
+        });
+      }
       const increase = detectThirdPartyIncrease(guard.lastSuccessfulThirdParty, report.thirdParty);
       if (increase) {
         notify({
@@ -419,14 +448,15 @@ export default function contribute(
 
   server.addHook("agent.create.before", async ({ request }, { paseo }) => {
     rememberPaseo(paseo);
+    const { [DELEGATION_META]: _callerDelegation, ...callerMetadata } = request.metadata ?? {};
     // Internal helpers (commit messages, titles) stay as configured.
-    if (request.config.internal) return { ...request, metadata: withReadOnlyFlag(request.metadata, {}) };
+    if (request.config.internal) return { ...request, metadata: withReadOnlyFlag(callerMetadata, {}) };
 
     const daemonConfig = await paseo.config.get().catch(() => null);
     const profiles = daemonConfig?.config.agentProfiles ?? [];
     const role = resolveCreationRole(request.config, request.metadata, profiles, handoff);
     // Always overwrite any role the caller sent.
-    const baseMetadata: NonNullable<typeof request.metadata> = { ...request.metadata, [ROLE_META]: role };
+    const baseMetadata: NonNullable<typeof request.metadata> = { ...callerMetadata, [ROLE_META]: role };
 
     const provider = request.config.provider;
     if (provider !== GEMINI && provider !== CLAUDE) {
@@ -476,6 +506,8 @@ export default function contribute(
     // Reviewer profiles (plan mode, read-only system prompt) get the read-only flag on the final
     // config, so a reviewer falling back to reviewer-claude keeps it. Caller flags are dropped.
     const metadata: NonNullable<typeof request.metadata> = withReadOnlyFlag(baseMetadata, finalConfig);
+    const replacement = handoff.replacementDelegation(request.metadata);
+    if (replacement && metadata[READ_ONLY_META] === true) metadata[DELEGATION_META] = replacement;
     if (decision.config.model) metadata[META.model] = decision.config.model;
     const event = decision.event;
     if (event?.kind === "fallback") {
@@ -505,11 +537,16 @@ export default function contribute(
 
   server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     rememberPaseo(paseo);
-    if (request.reason !== "create") return undefined;
+    if (request.reason !== "create" && request.reason !== "resume" && request.reason !== "refresh") return;
     const parentId = request.labels["paseo.parent-agent-id"];
     if (!parentId) return undefined;
-    const reason = await checkWorkerBlock(parentId, "create_agent", paseo);
-    if (!reason) return undefined;
+    const reason = request.reason === "create" ? await checkWorkerBlock(parentId, "create_agent", paseo) : null;
+    if (!reason) {
+      if (request.labels[FORWARD_RESULT_LABEL] === "true" && request.metadata[READ_ONLY_META] === true) {
+        optedInAgents.set(request.agentId, savedDelegationId(request.metadata) ?? request.agentId);
+      }
+      return undefined;
+    }
     if (!current) await values().catch(() => null);
     notify({
       title: "Blocked worker agent creation",
@@ -550,6 +587,10 @@ export default function contribute(
     const isImplementer = !readOnly && agent.metadata[ROLE_META] === "implementer";
     if (!readOnly && !isImplementer) return;
     if (isImplementer && !isShellRequest(request)) return;
+    const followUp = readOnly && agent.parentAgentId && !disposed
+      ? permissionFollowUps.track(agent.id, request.id, agent.parentAgentId, paseo)
+      : undefined;
+    const delegation = followUp ? recoverForwardedDelegation(agent, optedInAgents, paseo) : null;
     const shellCtx = isShellRequest(request) ? await readWorkspaceShellContext(agent, paseo) : null;
     const workspaceDir = shellCtx?.workspaceDir ?? agent.cwd;
     const response = readOnly
@@ -560,7 +601,11 @@ export default function contribute(
           workspaceDir,
         })
       : implementerPermissionDecision(request, { workspaceDir, repo: await readWorkspaceRepo(workspaceDir) });
-    if (!response) return;
+    if (!response) {
+      followUp?.cancel();
+      return;
+    }
+    let responseFailed = false;
     try {
       await paseo.agents.ref(agent.id).respondToPermission({ requestId: request.id, response });
     } catch (error) {
@@ -568,7 +613,22 @@ export default function contribute(
         "[agent-policy] permission response failed:",
         error instanceof Error ? error.message : String(error),
       );
+      responseFailed = true;
     }
+    if (!followUp) return;
+    if (!await delegation) followUp.cancel();
+    else if (responseFailed) await followUp.check();
+    else followUp.schedule();
+  });
+
+  server.addHook("agent.permission.after", async ({ agent, requestId }) => {
+    permissionFollowUps.cancel(agent.id, requestId);
+    parentReports.cancelPermissions(agent.id, requestId);
+  });
+
+  server.addHook("agent.close.after", async ({ agent }) => {
+    permissionFollowUps.cancelAgent(agent.id);
+    parentReports.cancelPermissions(agent.id);
   });
 
   // The agent ID exists only after creation, so the fallback alert opens the agent from here.
@@ -590,26 +650,14 @@ export default function contribute(
     );
   });
 
-  server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
-    rememberPaseo(paseo);
-    if (outcome.kind === "canceled" || !current) return;
+  const handleTurnLimit = async (
+    agent: PluginHookAgent,
+    settingsNow: Settings,
+    paseo: PluginHookContext["paseo"],
+    delegationId?: string,
+  ) => {
     const provider = agent.provider;
-    if (provider !== GEMINI && provider !== CLAUDE) return;
-    if (provider === CLAUDE && current.providerMode !== "antigravity-only" && guard.claudeStale(current, nowDate())) {
-      await guard.pollClaude(paseo);
-      announceCaps(current);
-    }
-
-    let text = outcome.kind === "failed" ? outcome.error.message : "";
-    if (!isLimitMessage(provider, text) && turnId) {
-      const page = await paseo.agents
-        .ref(agent.id)
-        .timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true })
-        .catch(() => null);
-      const last = page?.entries.filter((entry) => entry.turnId === turnId).at(-1)?.item;
-      text = last && "text" in last && typeof last.text === "string" ? last.text : "";
-    }
-    if (text.length > MAX_LIMIT_TEXT || !isLimitMessage(provider, text)) return;
+    if (provider !== GEMINI && provider !== CLAUDE) return undefined;
 
     const now = nowDate();
     if (provider === CLAUDE) {
@@ -617,13 +665,13 @@ export default function contribute(
     } else {
       guard.gemini = markLimited(guard.gemini, now);
     }
-    announceCaps(current, { provider, agentId: agent.id });
+    announceCaps(settingsNow, { provider, agentId: agent.id });
 
-    const settingsNow = current;
-    if (settingsNow.providerMode !== "auto") return;
-    await handoff
+    if (settingsNow.providerMode !== "auto") return undefined;
+    return handoff
       .handleLimit({
         agent,
+        delegationId,
         settings: settingsNow,
         paseo,
         refreshTargetUsage: async (targetProvider) => {
@@ -646,7 +694,78 @@ export default function contribute(
       })
       .catch((error) => {
         console.warn("[agent-policy] handoff failed:", error instanceof Error ? error.message : String(error));
+        return { status: "failed" } as const;
       });
+  };
+
+  const inspectTurn = async (
+    agent: PluginHookAgent,
+    turnId: string | null,
+    outcome: PluginTurnOutcome,
+    delegationId: string | undefined,
+    paseo: PluginHookContext["paseo"],
+  ) => {
+    const { provider } = agent;
+    const forward = delegationId !== undefined;
+    const usesQuotaPolicy = provider === GEMINI || provider === CLAUDE;
+    const settingsNow = current ?? (forward && usesQuotaPolicy ? await values().catch(() => null) : null);
+    if (!forward && (!usesQuotaPolicy || !settingsNow)) return null;
+    if (
+      settingsNow &&
+      provider === CLAUDE &&
+      settingsNow.providerMode !== "antigravity-only" &&
+      guard.claudeStale(settingsNow, nowDate())
+    ) {
+      await guard.pollClaude(paseo);
+      announceCaps(settingsNow);
+    }
+
+    let quotaText = outcome.kind === "failed" ? outcome.error.message : "";
+    let reply = "";
+    const needsReply = forward && outcome.kind === "completed";
+    const checkTimelineForLimit = usesQuotaPolicy && !isLimitMessage(provider, quotaText);
+    if (turnId && (needsReply || checkTimelineForLimit)) {
+      const page = await paseo.agents
+        .ref(agent.id)
+        .timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true })
+        .catch(() => null);
+      const items = page?.entries.filter((entry) => entry.turnId === turnId).map((entry) => entry.item);
+      const assistant = items?.findLast((item) => item.type === "assistant_message");
+      reply = assistant?.type === "assistant_message" ? assistant.text : "";
+      const last = forward ? assistant : items?.at(-1);
+      quotaText = last && "text" in last && typeof last.text === "string" ? last.text : "";
+    }
+    const limit = quotaText.length <= MAX_LIMIT_TEXT && isLimitMessage(provider, quotaText);
+    const handoffResult = limit && settingsNow ? await handleTurnLimit(agent, settingsNow, paseo, delegationId) : undefined;
+    return { reply, quotaText, limit, handoffResult };
+  };
+
+  server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+    rememberPaseo(paseo);
+    permissionFollowUps.cancelAgent(agent.id);
+    parentReports.cancelPermissions(agent.id);
+    const delegation = await recoverForwardedDelegation(agent, optedInAgents, paseo);
+    if (!delegation) {
+      if (outcome.kind !== "canceled") await inspectTurn(agent, turnId, outcome, undefined, paseo);
+      return;
+    }
+    if (activeDelegationTurns.has(agent.id) || handoff.hasHandedOff(agent.id)) {
+      return;
+    }
+
+    // Let a replacement report even if it finishes before its create call returns to the source hook.
+    activeDelegationTurns.add(agent.id);
+    try {
+      const messageId = `agent-policy:delegation:${delegation.id}`;
+      if (await parentReports.replay(paseo, messageId)) return;
+      const turn = outcome.kind === "canceled" ? null : await inspectTurn(agent, turnId, outcome, delegation.id, paseo);
+      if (turn?.handoffResult?.status === "handed_off") return;
+      const limit = turn?.limit ? { text: turn.quotaText, handoffStatus: turn.handoffResult?.status } : null;
+      const message = terminalMessage(agent.id, outcome, turn?.reply ?? "", limit);
+      await parentReports.report(paseo, { messageId, parentId: delegation.parentId, agentId: agent.id, message });
+    } finally {
+      activeDelegationTurns.delete(agent.id);
+    }
   });
 
   server.handle(readHandoffOptions, async (_input, { paseo }) => {
@@ -732,6 +851,8 @@ export default function contribute(
 
   return () => {
     disposed = true;
+    permissionFollowUps.dispose();
+    parentReports.dispose();
     unsubscribe();
     stopTimer();
   };
