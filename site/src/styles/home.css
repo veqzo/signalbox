@@ -243,33 +243,8 @@ a.tl:hover {
   color: var(--text-3);
 }
 
-.tl .spine {
-  position: relative;
-}
-
-.tl .spine::before {
-  content: '';
-  position: absolute;
-  left: var(--spine-line-x);
-  top: 0;
-  bottom: calc(-1 * var(--spine-bleed));
-  border-left: var(--border-w) solid var(--line-strong);
-}
-
-.tl.tl-first .spine::before,
-.tl:first-child .spine::before {
-  top: var(--spine-top-first);
-}
-
-.tl.tl-last .spine::before,
-.tl:last-child .spine::before {
-  bottom: auto;
-  height: var(--spine-join-h);
-}
-
-.tl .spine .dot {
-  position: relative;
-  margin-top: var(--spine-dot-y);
+.tl .runner-marker .dot {
+  margin-top: var(--runner-dot-y);
   vertical-align: top;
 }
 
@@ -411,7 +386,7 @@ a.tl:hover .go {
     margin-bottom: var(--space-1);
   }
 
-  .tl .spine {
+  .tl .runner-marker {
     grid-column: 1;
     grid-row: 1 / span 2;
   }

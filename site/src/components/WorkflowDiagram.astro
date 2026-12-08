@@ -8,9 +8,6 @@ const catalog = buildSiteCatalog({ skillPagesDir });
 
 const workflowGroups = catalog.groups.filter((group) => group.label !== 'Toolbox');
 const toolboxGroup = catalog.groups.find((group) => group.label === 'Toolbox');
-const firstWorkflowSlug = workflowGroups[0]?.skills[0]?.slug ?? '';
-const lastWorkflowGroup = workflowGroups[workflowGroups.length - 1];
-const lastWorkflowSlug = lastWorkflowGroup?.skills[lastWorkflowGroup.skills.length - 1]?.slug ?? '';
 const firstToolboxHref = toolboxGroup?.skills[0]?.href ?? '/skills/apple-design/';
 const toolboxCount = toolboxGroup?.skills.length ?? 0;
 ---
@@ -38,18 +35,12 @@ const toolboxCount = toolboxGroup?.skills.length ?? 0;
             {group.label}
           </div>
           {group.skills.map((skill) => (
-            <a
-              class:list={[
-                'tl',
-                { 'tl-first': skill.slug === firstWorkflowSlug, 'tl-last': skill.slug === lastWorkflowSlug },
-              ]}
-              href={skill.href}
-            >
+            <a class="tl" href={skill.href}>
               <div class="when">
                 {skill.leverNumber}
                 <span>{skill.trigger}</span>
               </div>
-              <div class="spine">
+              <div class="runner-marker">
                 <span class:list={['dot', { on: skill.isWorker }]} aria-hidden="true" />
               </div>
               <div>
