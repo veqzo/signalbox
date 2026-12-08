@@ -15,6 +15,8 @@ My permission rules already deny and ask about a lot. The trouble is that those 
 
 ```mermaid
 flowchart TD
+    accTitle: Bash guard decision flow
+    accDescr: The guard blocks commands that match a danger rule. It checks staged changes before a commit and blocks the commit if it finds secrets or forbidden files. Other commands can run.
     A[Command arrives on stdin] --> B{Matches a danger rule?}
     B -- yes --> X[Exit 2: rule name and a hint]
     B -- no --> C{Is it a git commit?}

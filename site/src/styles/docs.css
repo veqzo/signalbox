@@ -243,6 +243,22 @@
   border-radius: var(--r-lg);
 }
 
+.sb-doc-body .sb-mermaid {
+  margin-block-start: var(--space-4);
+}
+
+.sb-doc-body pre.sb-mermaid {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sb-doc-body .sb-mermaid > svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+}
+
 /* Neutralize Starlight stock asides (no colored left border); style Draft markers as DESIGN.md pills */
 .sb-doc-body.sl-markdown-content .starlight-aside {
   background: var(--raised);
