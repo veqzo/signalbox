@@ -15,6 +15,19 @@ const skillsDir = join(repoRoot, 'plugin', 'skills');
 const skillPagesDir = join(siteDir, 'src', 'content', 'docs', 'skills');
 
 describe('Docs site build output', () => {
+  it('prepares Mermaid fences for rendering on each guide with a flowchart', () => {
+    for (const slug of ['workflow', 'paseo', 'bash-guard']) {
+      const html = readFileSync(join(distDir, 'guides', slug, 'index.html'), 'utf8');
+      assert.ok(/<pre class="sb-mermaid"[^>]*>flowchart TD\r?\n/.test(html), `Expected a diagram on ${slug}`);
+      assert.ok(!/<pre[^>]*data-language="mermaid"/.test(html), `Found a highlighted Mermaid block on ${slug}`);
+    }
+  });
+
+  it('wraps the Install prompt for display', () => {
+    const html = readFileSync(join(distDir, 'install', 'index.html'), 'utf8');
+    assert.ok(/<pre[^>]*data-language="text"[^>]*class="[^"]*\bwrap\b/.test(html));
+  });
+
   it('builds static home page with the tagline and install steps before other content', () => {
     const indexPath = join(distDir, 'index.html');
     assert.equal(existsSync(indexPath), true, 'Expected site/dist/index.html to exist');

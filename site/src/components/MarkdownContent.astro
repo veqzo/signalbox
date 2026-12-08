@@ -38,3 +38,53 @@ const isDocWithToc = !isHome && !isSkillPage && entryId !== '404';
     </>
   )
 }
+
+<script>
+  const sources = document.querySelectorAll('pre.sb-mermaid');
+
+  if (sources.length) {
+    try {
+      const { default: mermaid } = await import('mermaid');
+      const styles = getComputedStyle(document.documentElement);
+      const token = (name: string) => styles.getPropertyValue(name).trim();
+      const fontFamily = token('--font-sans');
+      await document.fonts.ready;
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'strict',
+        suppressErrorRendering: true,
+        fontFamily,
+        theme: 'base',
+        look: 'classic',
+        layout: 'dagre',
+        themeVariables: {
+          darkMode: true,
+          fontFamily,
+          background: token('--ground'),
+          primaryColor: token('--hover'),
+          primaryTextColor: token('--text'),
+          primaryBorderColor: token('--text-4'),
+          lineColor: token('--text-3'),
+          clusterBkg: token('--raised'),
+          clusterBorder: token('--text-4'),
+          edgeLabelBackground: token('--ground'),
+        },
+        flowchart: { useMaxWidth: true, nodeSpacing: 24, rankSpacing: 34, padding: 10 },
+      });
+
+      for (const [index, source] of sources.entries()) {
+        try {
+          const { svg } = await mermaid.render(`sb-mermaid-${index}`, source.textContent ?? '');
+          const diagram = document.createElement('div');
+          diagram.className = 'sb-mermaid not-content';
+          diagram.innerHTML = svg;
+          source.replaceWith(diagram);
+        } catch (error) {
+          console.error('Could not render a Mermaid diagram.', error);
+        }
+      }
+    } catch (error) {
+      console.error('Could not load Mermaid diagrams.', error);
+    }
+  }
+</script>

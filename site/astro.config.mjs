@@ -2,6 +2,7 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { fileURLToPath } from 'node:url';
 import { docsAssetsIntegration } from './src/integrations/docs-assets.mjs';
+import { rehypeMermaid } from './src/integrations/rehype-mermaid.mjs';
 import { buildSkillSidebar } from './src/lib/skill-sidebar.mjs';
 
 const skillPagesDir = fileURLToPath(new URL('./src/content/docs/skills', import.meta.url));
@@ -9,6 +10,7 @@ const docsAssetsDir = fileURLToPath(new URL('../docs/assets', import.meta.url));
 
 export default defineConfig({
   site: 'https://docs.veqzo.dev',
+  markdown: { rehypePlugins: [rehypeMermaid] },
   integrations: [
     docsAssetsIntegration({ docsAssetsDir }),
     starlight({
@@ -24,6 +26,7 @@ export default defineConfig({
       ],
       expressiveCode: {
         themes: ['github-dark-default'],
+        defaultProps: { wrap: true },
       },
       customCss: [
         '@fontsource-variable/geist',

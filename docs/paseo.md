@@ -6,7 +6,9 @@
 [Paseo](https://paseo.sh) runs coding agents on a host and lets me control them from any device. I run two hosts: the Windows PC and a Docker container on a VPS. A MacBook config exists too. Paseo Desktop on the Mac, the iPhone and the iPad connects to the hosts through Paseo's end-to-end encrypted relay.
 
 ```mermaid
-flowchart LR
+flowchart TD
+    accTitle: Paseo clients, hosts and workers
+    accDescr: The clients connect to the Windows PC and VPS through the encrypted relay. Each host runs workers in separate worktrees. Workers use the GitHub CLI to access issues and branches.
     C["Paseo clients<br/>Mac · iPhone · iPad"] -->|"encrypted relay"| PC["Windows PC host"]
     C -->|"encrypted relay"| VPS["VPS host<br/>Docker, Dokploy"]
     PC --> A1["Claude Code + agy<br/>one worktree per agent"]

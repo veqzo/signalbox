@@ -25,6 +25,8 @@ The tracks join at review. A push, a PR change and a merge each need my approval
 
 ```mermaid
 flowchart TD
+    accTitle: GitHub Issues workflow
+    accDescr: Shape the idea, write a spec and create tickets. Paseo workers take tickets ready for agents. The main session takes tickets ready for people. Both paths lead to review, shipping and a retrospective.
     subgraph Shape["1 · Shape (with me)"]
         G["/grill-with-docs"] --> D[("GLOSSARY.md<br/>docs/adr/")]
     end
