@@ -14,7 +14,15 @@
         "id": "implementer-fast",
         "provider": "claude",
         "model": "claude-haiku-5-5",
-        "modeId": "acceptEdits"
+        "modeId": "acceptEdits",
+        "thinkingOptionId": "medium"
+      },
+      {
+        "id": "implementer-standard",
+        "provider": "claude",
+        "model": "claude-sonnet-5-5",
+        "modeId": "acceptEdits",
+        "thinkingOptionId": "medium"
       },
       {
         "id": "implementer-hard",
@@ -26,12 +34,21 @@
       {
         "id": "orchestrator",
         "provider": "claude",
-        "model": "claude-opus-5-5"
+        "model": "claude-sonnet-5-5"
       },
       {
         "id": "explorer",
         "provider": "claude",
-        "model": "claude-haiku-5-5"
+        "model": "claude-haiku-5-5",
+        "modeId": "auto",
+        "thinkingOptionId": null
+      },
+      {
+        "id": "explorer-opencode",
+        "provider": "claude",
+        "model": "claude-haiku-5-5",
+        "modeId": "auto",
+        "thinkingOptionId": null
       },
       {
         "id": "reviewer",
@@ -43,7 +60,8 @@
 
   "agents": {
     "providers": {
-      "antigravity": { "enabled": false }
+      "antigravity": { "enabled": false },
+      "opencode": { "enabled": false }
     },
     "metadataGeneration": {
       "providers": [

@@ -15,7 +15,7 @@ The wizard looks around first. Then it asks a few rounds of questions with detec
 
 ## Supported setups
 
-| Feature | Claude only | Claude + Paseo | agy + Paseo | Both + Paseo |
+| Feature | Claude only | Claude + Paseo | agy + Paseo | Claude, agy, OpenCode + Paseo |
 | --- | :---: | :---: | :---: | :---: |
 | Workflow skills (`/to-spec` … `/ship`) | Yes | Yes | Yes | Yes |
 | Guard hooks | Yes | Yes | Yes | Yes |
@@ -23,13 +23,14 @@ The wizard looks around first. Then it asks a few rounds of questions with detec
 | Parallel workers | Claude subagents | Paseo profiles | Paseo profiles | Paseo profiles |
 | Usage caps (agent-policy) | — | Yes | Yes | Yes |
 | Provider fallback at a cap | — | — | — | Yes |
+| OpenCode Go exploration and bounded implementation | — | — | — | Yes |
 | Docker host for a VPS | — | Yes | Yes | Yes |
 
 agy without Paseo is best effort: the skills, rules and guards work, but there are no parallel workers. Codex gets the rules, skills and guards through `sync-agents.js`.
 
 ## Claude Code plugin only
 
-If you only want the Claude Code plugin (`signalbox` with 26 skills, `security-reviewer`, `/verify`, guard hooks, and status band):
+To install the Claude Code plugin with 28 skills, `security-reviewer`, `/verify`, guard hooks, and status band, run these commands.
 
 ```sh
 claude plugin marketplace add veqzo/signalbox

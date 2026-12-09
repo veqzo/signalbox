@@ -1,6 +1,6 @@
 # Third-party skills
 
-Every skill in this folder is the work of its upstream authors, except `ship`, `release`, `worktree-setup` and `open-source`. Those four are my own work under the MIT license. Each skill folder keeps its license file (`LICENSE`).
+Every skill in this folder is the work of its upstream authors, except `ship`, `release`, `worktree-setup`, `open-source` and `route-tickets`. Those five are my own work under the MIT license. Each skill folder keeps its license file (`LICENSE`).
 
 ## mattpocock/skills (MIT)
 

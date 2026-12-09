@@ -37,7 +37,7 @@ describe('Docs site build output', () => {
     assert.ok(mainMatch, 'Expected <main> element in index.html');
     const mainHtml = mainMatch[0];
 
-    const taglineIndex = mainHtml.search(/run Claude Code and agy as one team/i);
+    const taglineIndex = mainHtml.search(/run Claude Code, OpenCode, and agy as one team/i);
     const installIndex = mainHtml.indexOf('INSTALL.md');
     assert.ok(taglineIndex !== -1, 'Expected tagline on home page');
     assert.ok(installIndex !== -1, 'Expected install steps on home page');
@@ -53,6 +53,7 @@ describe('Docs site build output', () => {
       join('install', 'index.html'),
       join('guides', 'workflow', 'index.html'),
       join('guides', 'paseo', 'index.html'),
+      join('guides', 'agents', 'index.html'),
       join('guides', 'bash-guard', 'index.html'),
       join('guides', 'reference', 'index.html'),
     ];
@@ -74,7 +75,8 @@ describe('Docs site build output', () => {
   it('renders hand-written guides from docs/ in the sidebar without copying them into site/', () => {
     const guides = [
       { slug: 'workflow', title: 'The GitHub Issues workflow' },
-      { slug: 'paseo', title: 'Paseo with Claude Code and the Antigravity CLI' },
+      { slug: 'paseo', title: 'Paseo with Claude Code, OpenCode, and the Antigravity CLI' },
+      { slug: 'agents', title: 'Agent routing' },
       { slug: 'bash-guard', title: 'bash-guard.js' },
       { slug: 'reference', title: 'Reference' },
     ];
@@ -106,7 +108,7 @@ describe('Docs site build output', () => {
 
   it('builds a Skill page with fact box and stub sections for every shipped skill', () => {
     const shippedSkills = listShippedSkills(skillsDir);
-    assert.equal(shippedSkills.length, 26, 'Expected 26 shipped skills in plugin/skills/');
+    assert.equal(shippedSkills.length, 28, 'Expected 28 shipped skills in plugin/skills/');
 
     for (const skill of shippedSkills) {
       const builtPath = join(distDir, 'skills', skill, 'index.html');
@@ -123,7 +125,7 @@ describe('Docs site build output', () => {
   it('renders Source and patch section only on upstream skill pages', () => {
     const shippedSkills = listShippedSkills(skillsDir);
     const upstreamMap = loadUpstreamMap(skillsDir);
-    const ownSkills = new Set(['ship', 'release', 'worktree-setup', 'open-source']);
+    const ownSkills = new Set(['ship', 'release', 'worktree-setup', 'open-source', 'route-tickets']);
 
     for (const skill of shippedSkills) {
       const builtPath = join(distDir, 'skills', skill, 'index.html');
@@ -204,6 +206,7 @@ describe('Docs site build output', () => {
       '/install/',
       '/guides/workflow/',
       '/guides/paseo/',
+      '/guides/agents/',
       '/guides/bash-guard/',
       '/guides/reference/',
       ...shippedSkills.map((skill) => `/skills/${skill}/`),

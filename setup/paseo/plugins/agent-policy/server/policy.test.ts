@@ -249,7 +249,7 @@ test("maps Gemini -> Claude fallback by role and applies matching Claude profile
     }),
   );
   assert.equal(orchestrator.config.provider, "claude");
-  assert.equal(orchestrator.config.model, "claude-opus-5-5");
+  assert.equal(orchestrator.config.model, "claude-sonnet-5-5");
   assert.equal(orchestrator.config.modeId, "default");
 
   const reviewerOriginal: AgentConfig = {
@@ -594,7 +594,7 @@ test("claude-only routes roles through claudeByRole below cap and blocks at cap 
     }),
   );
   assert.equal(orchestrator.config.provider, "claude");
-  assert.equal(orchestrator.config.model, "claude-opus-5-5");
+  assert.equal(orchestrator.config.model, "claude-sonnet-5-5");
 
   const reviewer = decide(
     input({
@@ -767,4 +767,112 @@ test("antigravity-only routes roles to Gemini profiles below cap and blocks at c
   );
   assert.equal(blockedSignedOut.event?.kind, "blocked");
   assert.equal(blockedSignedOut.event?.kind === "blocked" ? blockedSignedOut.event.provider : undefined, "antigravity");
+});
+
+test("opencode Go cap blocks all Go models across 5h, weekly, and monthly windows and resumes after reset", () => {
+  const goSettings: PolicySettings = {
+    ...settings,
+    caps: {
+      ...settings.caps,
+      opencode: { fiveHourPct: 90, weeklyPct: 90, monthlyPct: 95 },
+    },
+  };
+  const goUsage = (five: number, week: number, month: number, resets?: { fh?: string; wk?: string; mo?: string }): Usage => ({
+    fiveHourPct: five,
+    weeklyPct: week,
+    monthlyPct: month,
+    resetsAt: resets?.wk ?? "2026-12-08T00:00:00.000Z",
+    fiveHourResetsAt: resets?.fh ?? "2026-12-05T15:00:00.000Z",
+    weeklyResetsAt: resets?.wk ?? "2026-12-08T00:00:00.000Z",
+    monthlyResetsAt: resets?.mo ?? "2027-01-01T00:00:00.000Z",
+    fetchedAt: now.toISOString(),
+    estimate: false,
+    limitUntil: null,
+    error: null,
+  });
+
+  // Below all caps: allowed.
+  const ok = decide(
+    input({
+      settings: goSettings,
+      config: { provider: "opencode", model: "opencode-go/deepseek-v4.1-flash", modeId: "plan" },
+      opencodeGo: goUsage(40, 50, 60),
+    }),
+  );
+  assert.equal(ok.event, null);
+  assert.equal(ok.config.provider, "opencode");
+
+  // Monthly cap reached: blocks primary AND alternate Go model (switching Go models cannot bypass cap).
+  for (const model of ["opencode-go/deepseek-v4.1-flash", "opencode-go/glm-5.3-flash", "opencode-go/kimi-k3"]) {
+    const blocked = decide(
+      input({
+        settings: goSettings,
+        config: { provider: "opencode", model, modeId: "plan" },
+        opencodeGo: goUsage(10, 20, 96),
+      }),
+    );
+    assert.equal(blocked.event?.kind, "blocked");
+    if (blocked.event?.kind === "blocked") {
+      assert.equal(blocked.event.provider, "opencode");
+      assert.match(blocked.event.reason, /monthly window at 96%/);
+    }
+  }
+
+  // Generic OpenCode / non-Go models are not subject to Go quota even when Go is over cap.
+  for (const model of ["opencode/big-pickle", "opencode/deepseek-v4.1-flash-free", "openai/gpt-5", undefined]) {
+    const generic = decide(
+      input({
+        settings: goSettings,
+        config: { provider: "opencode", ...(model ? { model } : {}), modeId: "plan" },
+        opencodeGo: goUsage(100, 100, 100),
+      }),
+    );
+    assert.equal(generic.event, null);
+    assert.equal(generic.config.provider, "opencode");
+  }
+
+  // Rolling 5h cap reached, then its reset passes: resumes when remaining windows are below cap.
+  const fhCapped = goUsage(95, 20, 40, { fh: "2026-12-05T13:00:00.000Z" });
+  const blockedFh = decide(
+    input({
+      settings: goSettings,
+      config: { provider: "opencode", model: "opencode-go/deepseek-v4.1-flash" },
+      opencodeGo: fhCapped,
+    }),
+  );
+  assert.equal(blockedFh.event?.kind, "blocked");
+
+  const afterFhReset = new Date("2026-12-05T13:00:01.000Z");
+  const resumed = decide(
+    input({
+      settings: goSettings,
+      config: { provider: "opencode", model: "opencode-go/deepseek-v4.1-flash" },
+      opencodeGo: fhCapped,
+      now: afterFhReset,
+    }),
+  );
+  assert.equal(resumed.event, null);
+
+  // Stale opencodeGo (older than 2 * pollSeconds) keeps a capped window until its documented reset,
+  // while no-previous-knowledge (undefined) continues to fail open.
+  const staleTime = new Date("2026-12-05T12:45:00.000Z");
+  const staleGo = decide(
+    input({
+      settings: goSettings,
+      config: { provider: "opencode", model: "opencode-go/deepseek-v4.1-flash" },
+      opencodeGo: { ...fhCapped, estimate: true },
+      now: staleTime,
+    }),
+  );
+  assert.equal(staleGo.event?.kind, "blocked");
+
+  const noKnowledge = decide(
+    input({
+      settings: goSettings,
+      config: { provider: "opencode", model: "opencode-go/deepseek-v4.1-flash" },
+      opencodeGo: undefined,
+      now: staleTime,
+    }),
+  );
+  assert.equal(noKnowledge.event, null);
 });

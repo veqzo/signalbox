@@ -13,11 +13,13 @@ services:
     # The Dockerfile pins the base images and agent CLI versions.
     build:
       context: .
-      # Match the Paseo preset: claude-only sets INSTALL_AGY=false,
-      # agy-only sets INSTALL_CLAUDE=false.
+      # Match the Paseo preset: claude-only sets INSTALL_AGY=false and
+      # INSTALL_OPENCODE=false, agy-only sets INSTALL_CLAUDE=false and
+      # INSTALL_OPENCODE=false.
       args:
         INSTALL_CLAUDE: ${INSTALL_CLAUDE:-true}
         INSTALL_AGY: ${INSTALL_AGY:-true}
+        INSTALL_OPENCODE: ${INSTALL_OPENCODE:-true}
     image: paseo-vps:local
     container_name: paseo
     restart: unless-stopped
@@ -40,6 +42,8 @@ services:
       NTFY_URL: ${NTFY_URL:-}
       NTFY_TOKEN: ${NTFY_TOKEN:-}
       AGY_COMMAND: ${AGY_COMMAND:-agy}
+      # Usage checks for the OpenCode Go cap (agent-policy).
+      OPENCODE_GO_API_KEY: ${OPENCODE_GO_API_KEY:-}
     volumes:
       # Sign-ins, ~/.claude (this repo), ~/.paseo and agent worktrees.
       - paseo-home:/home/paseo

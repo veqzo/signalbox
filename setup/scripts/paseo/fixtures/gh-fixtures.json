@@ -1,0 +1,108 @@
+{
+  "issues": [
+    {
+      "number": 101,
+      "title": "Fix small helper",
+      "body": "## Parent\nSpec: #78",
+      "labels": [{ "name": "route:fast" }],
+      "comments": [
+        {
+          "body": "routing-outcome: label=route:fast profile=implementer-fast model=opencode-go/deepseek-v4.1-flash result=merged first-try-check=yes review-rounds=1 findings=0/0/1 attempts=1 path=fast reasons=none"
+        }
+      ]
+    },
+    {
+      "number": 102,
+      "title": "Add report parser",
+      "body": "## Parent\nSpec: #78",
+      "labels": [{ "name": "route:standard" }],
+      "comments": [
+        {
+          "body": "routing-outcome: label=route:standard profile=implementer-standard model=opencode-go/deepseek-v4.1-flash result=merged first-try-check=no review-rounds=2 findings=0/1/2 attempts=2 path=fast>standard reasons=escalated"
+        }
+      ]
+    },
+    {
+      "number": 103,
+      "title": "Update plugin guard",
+      "body": "## Parent\nSpec: #78",
+      "labels": [{ "name": "route:complex" }],
+      "comments": [
+        {
+          "body": "routing-outcome: label=route:complex profile=implementer model=antigravity/gemini-4-hydrogen result=merged first-try-check=yes review-rounds=1 findings=0/0/0 attempts=1 path=complex reasons=none"
+        }
+      ]
+    },
+    {
+      "number": 104,
+      "title": "Small config tweak",
+      "body": "## Parent\nSpec: #78",
+      "labels": [{ "name": "route:fast" }],
+      "comments": [
+        {
+          "body": "routing-outcome: label=route:fast profile=implementer-fast model=opencode-go/deepseek-v4.1-flash result=merged first-try-check=yes review-rounds=1 findings=0/0/0 attempts=1 path=fast reasons=none"
+        }
+      ]
+    },
+    {
+      "number": 105,
+      "title": "Another standard ticket",
+      "body": "## Parent\nSpec: #78",
+      "labels": [{ "name": "route:standard" }],
+      "comments": [
+        {
+          "body": "routing-outcome: label=route:standard profile=implementer-standard model=opencode-go/deepseek-v4.1-flash result=merged first-try-check=yes review-rounds=1 findings=0/0/1 attempts=1 path=standard reasons=none"
+        }
+      ]
+    },
+    {
+      "number": 106,
+      "title": "Regression in helper",
+      "body": "Regression of #101\n\nBroke edge case.",
+      "labels": [{ "name": "regression" }, { "name": "bug" }],
+      "comments": []
+    }
+  ],
+  "mergedPrs": [
+    {
+      "number": 201,
+      "title": "fix: small helper",
+      "url": "https://github.com/owner/repo/pull/201",
+      "body": "Closes #101",
+      "headRefName": "fix/t101-helper",
+      "closingIssuesReferences": [{ "number": 101 }]
+    },
+    {
+      "number": 202,
+      "title": "feat: report parser",
+      "url": "https://github.com/owner/repo/pull/202",
+      "body": "Closes #102",
+      "headRefName": "feat/t102-parser",
+      "closingIssuesReferences": [{ "number": 102 }]
+    },
+    {
+      "number": 203,
+      "title": "feat: plugin guard",
+      "url": "https://github.com/owner/repo/pull/203",
+      "body": "Closes #103",
+      "headRefName": "feat/t103-guard",
+      "closingIssuesReferences": [{ "number": 103 }]
+    },
+    {
+      "number": 204,
+      "title": "chore: config tweak",
+      "url": "https://github.com/owner/repo/pull/204",
+      "body": "Fixes #104",
+      "headRefName": "chore/t104-tweak",
+      "closingIssuesReferences": []
+    },
+    {
+      "number": 205,
+      "title": "feat: another standard ticket",
+      "url": "https://github.com/owner/repo/pull/205",
+      "body": "",
+      "headRefName": "feat/t105-standard",
+      "closingIssuesReferences": []
+    }
+  ]
+}

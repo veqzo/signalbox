@@ -56,12 +56,18 @@ const OPTIONS: Readonly<Record<string, RegExp>> = { git: GIT_OPTIONS, rg: RG_OPT
 /** Plain ASCII only: no $, backtick, brackets, braces, parentheses, &, <, >, #, ! or smart quotes. */
 const ALLOWED_CHARS = /^[A-Za-z0-9 \t\n_.\/\\:,=+*?%^~'"|;-]*$/;
 
-interface Word {
+export interface ShellWord {
   readonly value: string;
   readonly bare: boolean;
 }
+type Word = ShellWord;
 type Command = readonly Word[];
 type Pipeline = readonly Command[];
+
+export interface RouterShellHooks {
+  readonly allowColonPrefix?: (ghSubcommand: string | undefined) => boolean;
+  readonly diagnoseGh?: (sub: string, args: readonly ShellWord[]) => string | null | undefined;
+}
 
 /** Splits left to right into statements (`;`, new line), pipelines (`|`) and words. Null on any doubt. */
 function parse(command: string): Pipeline[] | null {
@@ -135,7 +141,7 @@ function parts(text: string): string[] {
   return text.replace(/^-+[\w-]+[:=]/, "").split(",");
 }
 
-function diagnoseArgument(word: Word, name: string, isGit: boolean): string | null {
+function diagnoseArgument(word: Word, name: string, isGit: boolean, allowColonPrefix = isGit): string | null {
   for (const text of forms(word)) {
     if (text === "--%" || text.startsWith(",")) {
       return "Read-only: disallowed shell argument; use plain relative arguments.";
@@ -156,7 +162,7 @@ function diagnoseArgument(word: Word, name: string, isGit: boolean): string | nu
       if (
         /^[\\/~]/.test(part) ||
         /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(part) ||
-        (isGit ? /^[A-Za-z]:/.test(part) : /^[A-Za-z][\w-]*:/.test(part))
+        (allowColonPrefix ? /^[A-Za-z]:/.test(part) : /^[A-Za-z][\w-]*:/.test(part))
       ) {
         return "Read-only: shell arguments must be relative paths inside the workspace; use read, list, or search tools for full paths.";
       }
@@ -169,11 +175,97 @@ function diagnoseArgument(word: Word, name: string, isGit: boolean): string | nu
 }
 
 const GH_PR_ACTIONS = new Set(["view", "list", "diff", "checks"]);
+const GH_API_VALUE_FLAGS = new Set(["-q", "--jq", "--hostname", "--cache"]);
+const GH_API_HEADER_FLAGS = new Set(["-H", "--header"]);
+const DISALLOWED_GH_API_HEADER_RE = /^\s*(?:x-http-method-override|x-method-override)\b/i;
 
-function diagnoseGhCommand(args: readonly Word[]): string | null {
+function diagnoseGhApi(rest: readonly Word[]): string | null {
+  for (let i = 0; i < rest.length; i += 1) {
+    const word = rest[i];
+    const wordForms = forms(word);
+    if (!wordForms.some((t) => t.startsWith("-"))) continue;
+    if (wordForms.some((t) => t === "-X" || t === "--method")) {
+      const next = rest[i + 1];
+      if (!next || !forms(next).every((v) => v.toUpperCase() === "GET")) {
+        return "Read-only: gh api only allows GET requests.";
+      }
+      i += 1;
+      continue;
+    }
+    if (wordForms.some((t) => t.startsWith("--method="))) {
+      if (!wordForms.every((t) => t.startsWith("--method=") && t.slice("--method=".length).toUpperCase() === "GET")) {
+        return "Read-only: gh api only allows GET requests.";
+      }
+      continue;
+    }
+    if (wordForms.some((t) => t.startsWith("-X"))) {
+      if (!wordForms.every((t) => t.startsWith("-X") && t.slice(2).toUpperCase() === "GET")) {
+        return "Read-only: gh api only allows GET requests.";
+      }
+      continue;
+    }
+    if (wordForms.some((t) => /^-[^-]*X/.test(t))) {
+      return "Read-only: gh api only allows GET requests.";
+    }
+    if (
+      wordForms.some(
+        (t) =>
+          t === "--field" ||
+          t === "--raw-field" ||
+          t === "--input" ||
+          t.startsWith("--field=") ||
+          t.startsWith("--raw-field=") ||
+          t.startsWith("--input=") ||
+          (!t.startsWith("--") && /^-[^-]*[fF]/.test(t)),
+      )
+    ) {
+      return "Read-only: gh api with -f, -F, --field, --raw-field, or --input is not allowed.";
+    }
+    if (wordForms.every((t) => t === "--paginate")) continue;
+    if (wordForms.every((t) => GH_API_HEADER_FLAGS.has(t))) {
+      const next = rest[i + 1];
+      if (!next) return `Read-only: gh api flag '${word.value}' requires a value.`;
+      if (forms(next).some((v) => DISALLOWED_GH_API_HEADER_RE.test(v))) {
+        return "Read-only: gh api only allows GET-safe headers.";
+      }
+      i += 1;
+      continue;
+    }
+    if (wordForms.every((t) => t.startsWith("--header="))) {
+      if (wordForms.some((t) => DISALLOWED_GH_API_HEADER_RE.test(t.slice("--header=".length)))) {
+        return "Read-only: gh api only allows GET-safe headers.";
+      }
+      continue;
+    }
+    if (wordForms.every((t) => GH_API_VALUE_FLAGS.has(t))) {
+      if (i + 1 >= rest.length) return `Read-only: gh api flag '${word.value}' requires a value.`;
+      i += 1;
+      continue;
+    }
+    if (
+      wordForms.every((t) => {
+        const eq = t.indexOf("=");
+        return eq > 0 && GH_API_VALUE_FLAGS.has(t.slice(0, eq)) && t.slice(0, eq) !== "-q";
+      })
+    ) {
+      continue;
+    }
+    return `Read-only: gh api flag '${word.value}' is not allowed.`;
+  }
+  return null;
+}
+
+function diagnoseGhCommand(
+  args: readonly Word[],
+  diagnoseRouterGh?: (sub: string, args: readonly Word[]) => string | null | undefined,
+): string | null {
   const sub = args[0];
   if (!sub?.bare) {
     return "Read-only: only gh repo view, gh issue view|list, gh pr view|list|diff|checks, and read-only gh api are allowed.";
+  }
+  if (diagnoseRouterGh) {
+    const routerResult = diagnoseRouterGh(sub.value, args);
+    if (routerResult !== undefined) return routerResult;
   }
   if (sub.value === "repo") {
     const action = args[1];
@@ -181,9 +273,8 @@ function diagnoseGhCommand(args: readonly Word[]): string | null {
   }
   if (sub.value === "issue") {
     const action = args[1];
-    return action?.bare && (action.value === "view" || action.value === "list")
-      ? null
-      : "Read-only: only gh issue view and gh issue list are allowed.";
+    const allowed = action?.bare && (action.value === "view" || action.value === "list");
+    return allowed ? null : "Read-only: only gh issue view and gh issue list are allowed.";
   }
   if (sub.value === "pr") {
     const action = args[1];
@@ -192,42 +283,12 @@ function diagnoseGhCommand(args: readonly Word[]): string | null {
       : "Read-only: only gh pr view, list, diff, and checks are allowed.";
   }
   if (sub.value === "api") {
-    const rest = args.slice(1);
-    for (let i = 0; i < rest.length; i += 1) {
-      for (const text of forms(rest[i])) {
-        if (text === "-X" || text === "--method") {
-          const next = rest[i + 1];
-          if (!next || !forms(next).every((v) => v.toUpperCase() === "GET")) {
-            return "Read-only: gh api only allows GET requests.";
-          }
-          i += 1;
-          break;
-        }
-        if (text.startsWith("-X") && text.slice(2).toUpperCase() !== "GET") {
-          return "Read-only: gh api only allows GET requests.";
-        }
-        if (text.startsWith("--method=") && text.slice("--method=".length).toUpperCase() !== "GET") {
-          return "Read-only: gh api only allows GET requests.";
-        }
-        if (
-          text === "--field" ||
-          text === "--raw-field" ||
-          text === "--input" ||
-          text.startsWith("--field=") ||
-          text.startsWith("--raw-field=") ||
-          text.startsWith("--input=") ||
-          (!text.startsWith("--") && /^-[^-]*[fF]/.test(text))
-        ) {
-          return "Read-only: gh api with -f, -F, --field, --raw-field, or --input is not allowed.";
-        }
-      }
-    }
-    return null;
+    return diagnoseGhApi(args.slice(1));
   }
   return "Read-only: only gh repo view, gh issue view|list, gh pr view|list|diff|checks, and read-only gh api are allowed.";
 }
 
-function diagnoseCommand(command: Command, index: number): string | null {
+function diagnoseCommand(command: Command, index: number, routerHooks?: RouterShellHooks): string | null {
   const [head, ...args] = command;
   if (!head?.bare) {
     return "Read-only: command name must be unquoted; use rg -n, Get-Content, or git directly.";
@@ -249,8 +310,10 @@ function diagnoseCommand(command: Command, index: number): string | null {
     return "Read-only: file readers (Get-Content, cat, Select-String) must be first in a pipe, or use rg -n directly.";
   }
   const isGit = name === "git";
+  const ghSubcommand = name === "gh" ? args[0]?.value : undefined;
+  const allowColonPrefix = isGit || (routerHooks?.allowColonPrefix?.(ghSubcommand) ?? false);
   for (const word of args) {
-    const issue = diagnoseArgument(word, name, isGit);
+    const issue = diagnoseArgument(word, name, isGit, allowColonPrefix);
     if (issue) return issue;
   }
   // `cd` alone goes home and `cd -` goes back: both leave the worktree.
@@ -271,7 +334,7 @@ function diagnoseCommand(command: Command, index: number): string | null {
     }
   }
   if (name === "gh") {
-    return diagnoseGhCommand(args);
+    return diagnoseGhCommand(args, routerHooks?.diagnoseGh);
   }
   return null;
 }
@@ -305,12 +368,12 @@ function parseShellStatements(command: unknown): { readonly statements: Pipeline
   return { statements };
 }
 
-function diagnoseShellCommand(command: unknown): string | null {
+export function diagnoseShellCommand(command: unknown, routerHooks?: RouterShellHooks): string | null {
   const parsed = parseShellStatements(command);
   if ("error" in parsed) return parsed.error;
   for (const pipeline of parsed.statements) {
     for (let i = 0; i < pipeline.length; i += 1) {
-      const issue = diagnoseCommand(pipeline[i], i);
+      const issue = diagnoseCommand(pipeline[i], i, routerHooks);
       if (issue) return issue;
     }
   }
@@ -427,7 +490,7 @@ function detailTypeOf(detail: unknown): string | null {
   return typeof detail.type === "string" ? detail.type : null;
 }
 
-function shellCommand(request: PermissionRequestLike): unknown {
+export function shellCommand(request: PermissionRequestLike): unknown {
   const detail = request.detail;
   if (detail && typeof detail === "object" && "type" in detail && detail.type === "shell" && "command" in detail) {
     return detail.command;
@@ -440,7 +503,13 @@ export function isShellRequest(request: PermissionRequestLike): boolean {
   return detailTypeOf(request.detail) === "shell" || SHELL_TOOLS.has(request.name.toLowerCase());
 }
 
-function requestCwd(request: PermissionRequestLike): string | null {
+/** Extracts the trimmed shell command string from a permission request when present. */
+export function extractShellCommand(request: PermissionRequestLike): string | undefined {
+  const raw = shellCommand(request);
+  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+}
+
+export function requestCwd(request: PermissionRequestLike): string | null {
   const detail = request.detail;
   if (detail && typeof detail === "object" && "cwd" in detail && typeof detail.cwd === "string" && detail.cwd.trim()) {
     return detail.cwd.trim();
@@ -454,7 +523,7 @@ function requestCwd(request: PermissionRequestLike): string | null {
   return null;
 }
 
-function isCwdInsideWorkspace(cwd: string, workspaceDir: string | null | undefined): boolean {
+export function isCwdInsideWorkspace(cwd: string, workspaceDir: string | null | undefined): boolean {
   if (!workspaceDir) return false;
   const root = path.resolve(workspaceDir);
   const resolved = path.resolve(root, cwd);
@@ -505,7 +574,7 @@ function targetsRealEnvFile(request: PermissionRequestLike): boolean {
   return false;
 }
 
-function allowDecision(request: PermissionRequestLike): PermissionDecision {
+export function allowDecision(request: PermissionRequestLike): PermissionDecision {
   if (!request.actions?.length) return { behavior: "allow" };
   // Only a one-time allow action. Never an "always allow" variant.
   const allow = request.actions.find(
@@ -516,7 +585,7 @@ function allowDecision(request: PermissionRequestLike): PermissionDecision {
     : denyDecision(request, "Read-only: no one-time allow action is available.");
 }
 
-function denyDecision(request: PermissionRequestLike, message: string): PermissionDecision {
+export function denyDecision(request: PermissionRequestLike, message: string): PermissionDecision {
   const denyAction =
     request.actions?.find(
       (action) => action.behavior === "deny" && (action.id === "deny" || action.id === "reject_once"),
@@ -620,15 +689,14 @@ function nonReadOnlyToolHint(request: PermissionRequestLike, detailType: string 
   return `Read-only: tool '${request.name}' is not allowed. Use read, list, search tools, read-only shell commands, or the workspace check script.`;
 }
 
-/**
- * Decides a permission request for an agent. Returns null for non-read-only agents so normal
- * permission handling applies. For read-only agents, always returns allow or deny with a hint.
- */
-export function readOnlyPermissionDecision(
+function evaluateRestrictedPermission(
   request: PermissionRequestLike,
-  context: ReadOnlyDecisionContext,
-): PermissionDecision | null {
-  if (!context.readOnly) return null;
+  context: {
+    readonly checkCommand?: string | null;
+    readonly workspaceId?: string | null;
+    readonly workspaceDir?: string | null;
+  },
+): PermissionDecision {
   if (request.kind !== "tool") {
     return denyDecision(
       request,
@@ -683,6 +751,18 @@ export function readOnlyPermissionDecision(
 }
 
 /**
+ * Decides a permission request for an agent. Returns null for non-read-only agents so normal
+ * permission handling applies. For read-only agents, always returns allow or deny with a hint.
+ */
+export function readOnlyPermissionDecision(
+  request: PermissionRequestLike,
+  context: ReadOnlyDecisionContext,
+): PermissionDecision | null {
+  if (!context.readOnly) return null;
+  return evaluateRestrictedPermission(request, context);
+}
+
+/**
  * Auto-allows a single `gh issue comment` shell command for implementer agents.
  * Returns null for everything else so normal parent permission handling applies.
  */
@@ -698,7 +778,7 @@ export function implementerPermissionDecision(
   return decision.behavior === "allow" ? decision : null;
 }
 
-const READ_ONLY_MODES = new Set<unknown>(["plan", "auto"]);
+const READ_ONLY_MODES = new Set<unknown>(["plan", "auto", "explorer-opencode"]);
 
 /** True when the agent config runs in plan or auto mode with the read-only marker prompt. */
 export function isReadOnlyConfig(config: { readonly systemPrompt?: unknown; readonly modeId?: unknown }): boolean {

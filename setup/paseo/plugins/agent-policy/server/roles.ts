@@ -1,7 +1,8 @@
 // Pure role detection and worker guard rules. No I/O, no SDK imports, so `node --test`
 // runs it directly with type stripping.
 
-export type Role = "orchestrator" | "implementer" | "explorer" | "reviewer" | "unknown";
+export const ROLES = ["orchestrator", "implementer", "explorer", "reviewer", "router", "unknown"] as const;
+export type Role = (typeof ROLES)[number];
 
 export const WORKER_ROLES = ["implementer", "explorer", "reviewer"] as const;
 export type WorkerRole = (typeof WORKER_ROLES)[number];
@@ -35,10 +36,16 @@ function normalizeOptional(value: string | null | undefined): string | undefined
   return value ? value : undefined;
 }
 
+/** Parses an arbitrary value into a valid `Role`, falling back to `"unknown"`. */
+export function parseRole(value: unknown): Role {
+  return typeof value === "string" && (ROLES as readonly string[]).includes(value) ? (value as Role) : "unknown";
+}
+
 /** Maps a daemon profile id to its agent-policy role. */
 export function roleOfProfileId(id: string): Role {
-  if (id === "explorer") return "explorer";
+  if (id === "explorer" || id === "explorer-opencode") return "explorer";
   if (id === "orchestrator") return "orchestrator";
+  if (id === "router") return "router";
   if (id.startsWith("implementer")) return "implementer";
   if (id.startsWith("reviewer")) return "reviewer";
   return "unknown";
@@ -49,8 +56,14 @@ export function isWorkerRole(role: unknown): role is WorkerRole {
   return typeof role === "string" && (WORKER_ROLES as readonly string[]).includes(role);
 }
 
-/** Returns the rejection message when a worker attempts a blocked action, or null if allowed. */
-export function workerBlockReason(role: unknown, action: WorkerAction): string | null {
+/** Returns the rejection message when a worker or bounded router attempts a blocked action, or null if allowed. */
+export function workerBlockReason(role: unknown, action: WorkerAction, childRole?: unknown): string | null {
+  if (role === "router") {
+    if (action === "create_agent" && childRole !== "explorer") {
+      return "agent-policy: router agents may only start explorer agents.";
+    }
+    return null;
+  }
   if (!isWorkerRole(role)) return null;
   return action === "create_agent"
     ? `agent-policy: ${role} agents may not start other agents.`

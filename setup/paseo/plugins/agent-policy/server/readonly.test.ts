@@ -1,20 +1,12 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
-import contribute from "../index.server.ts";
-import { guardSettings } from "../shared/settings.ts";
-import type { ExecFn, Settings } from "./guard.ts";
 import {
-  READ_ONLY_META,
   implementerPermissionDecision,
   repoFromRemoteUrl,
   isReadOnlyCommand,
   parseCheckCommand,
   readOnlyPermissionDecision,
-  withReadOnlyFlag,
 } from "./readonly.ts";
 
 const allowed = (command: string) => assert.equal(isReadOnlyCommand(command), true, JSON.stringify(command));
@@ -176,6 +168,35 @@ test("writes, other programs and PowerShell tricks stay manual", () => {
 
 test("non-string input is not read-only", () => {
   for (const value of [undefined, null, 1, {}, ["ls"]]) manual(value);
+});
+
+test("gh api enforces GET-only and flag allowlist including combined short flags", () => {
+  for (const command of [
+    "gh api --paginate repos/owner/repo",
+    "gh api -q .title repos/owner/repo",
+    "gh api --jq .title repos/owner/repo",
+    "gh api --jq=.title repos/owner/repo",
+    "gh api --hostname github.example.com repos/owner/repo",
+    "gh api --cache 1h repos/owner/repo",
+    "gh api --method GET repos/owner/repo",
+  ]) {
+    allowed(command);
+  }
+  for (const command of [
+    "gh api -iXDELETE repos/o/r/issues/comments/1",
+    "gh api -iX POST repos/o/r/issues/comments/1",
+    "gh api -qXPOST repos/o/r",
+    "gh api -if a=b repos/o/r",
+    "gh api -iF a=b repos/o/r",
+    "gh api -i repos/o/r",
+    "gh api --unknown repos/o/r",
+    "gh api -H X-HTTP-Method-Override=DELETE repos/o/r",
+    "gh api --header=X-HTTP-Method-Override=POST repos/o/r",
+    "gh api -X",
+    "gh api --jq",
+  ]) {
+    manual(command);
+  }
 });
 
 const agyRequest = (command: string) => ({
@@ -665,180 +686,4 @@ test("every disallowed request for a read-only agent is denied with a helpful hi
   );
   assert.equal(alwaysOnly?.behavior, "deny");
   assert.match(alwaysOnly?.message ?? "", /^Read-only: /);
-});
-
-test("only plan or auto mode with the reviewer prompt sets the flag", () => {
-  const prompt = "Read-only review. Do not edit files.";
-  for (const modeId of ["plan", "auto"]) {
-    assert.deepEqual(withReadOnlyFlag({ a: 1 }, { systemPrompt: prompt, modeId }), { a: 1, [READ_ONLY_META]: true }, modeId);
-    assert.deepEqual(withReadOnlyFlag({}, { systemPrompt: `  ${prompt}`, modeId }), { [READ_ONLY_META]: true }, modeId);
-    assert.deepEqual(withReadOnlyFlag({}, { systemPrompt: "Implement. Read-only review.", modeId }), {}, modeId);
-    assert.deepEqual(withReadOnlyFlag({}, { modeId }), {}, modeId);
-  }
-  for (const modeId of ["full-access", "bypassPermissions", "acceptEdits", "default", undefined]) {
-    assert.deepEqual(withReadOnlyFlag({}, { systemPrompt: prompt, modeId }), {}, String(modeId));
-  }
-});
-
-test("a flag set by the caller is dropped", () => {
-  assert.deepEqual(withReadOnlyFlag({ [READ_ONLY_META]: true, a: 1 }, { modeId: "auto" }), { a: 1 });
-});
-
-test("agent.create.before sets read-only flag for auto and plan modes with marker prompt, not other modes", async (t) => {
-  const nowIso = "2026-12-05T12:00:00Z";
-  const nowMs = Date.parse(nowIso);
-  const fiveHourReset = "2026-12-05T14:00:00Z";
-  const weeklyReset = "2026-12-09T12:00:00Z";
-  const settings: Settings = guardSettings.schema.parse({});
-  const markerPrompt = "Read-only review. Do not edit files.";
-
-  type CreateBeforeHook = (
-    payload: {
-      request: {
-        config: { provider: string; model: string; modeId: string; systemPrompt: string; cwd: string };
-        metadata: Record<string, unknown>;
-        workspaceId: string | null;
-      };
-    },
-    ctx: { paseo: unknown },
-  ) => Promise<{ metadata: Record<string, unknown> }>;
-
-  let createBefore: CreateBeforeHook | undefined;
-  const server = {
-    registerSettings: () => ({
-      read: async () => ({ status: "ready", revision: "1", values: settings }),
-      subscribe: () => () => {},
-    }),
-    handle: () => {},
-    registerProvider: () => {},
-    registerUsageSource: () => {},
-    registerWorktreeManager: () => () => {},
-    addHook: (name: string, fn: unknown) => {
-      if (name === "agent.create.before") createBefore = fn as CreateBeforeHook;
-      return () => {};
-    },
-    on: () => () => {},
-    before: () => () => {},
-    notifications: {
-      async send() {
-        return { status: "sent" };
-      },
-    },
-  } as unknown as PluginServerContext;
-
-  const exec: ExecFn = async () => ({
-    stdout: JSON.stringify({
-      status: "SUCCESS",
-      command: {
-        name: "usage",
-        data: {
-          groups: [
-            {
-              name: "Gemini Models",
-              buckets: [
-                { id: "gemini-5h", window: "5h", remaining_fraction: 0.9, reset_time: fiveHourReset },
-                { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.9, reset_time: weeklyReset },
-              ],
-            },
-          ],
-        },
-      },
-    }),
-    stderr: "",
-  });
-
-  const paseo = {
-    config: {
-      async get() {
-        return { config: { agentProfiles: [] } };
-      },
-    },
-    providers: {
-      async listUsage() {
-        return {
-          requestId: "req-1",
-          fetchedAt: nowIso,
-          providers: [
-            {
-              providerId: "claude",
-              status: "available",
-              fetchedAt: nowIso,
-              windows: [
-                { id: "five_hour", label: "5h", usedPct: 10, durationSeconds: 5 * 3600, resetsAt: fiveHourReset },
-                { id: "seven_day", label: "Weekly", usedPct: 10, durationSeconds: 7 * 86400, resetsAt: weeklyReset },
-              ],
-            },
-          ],
-        };
-      },
-    },
-    agents: {
-      ref: () => ({
-        async refresh() {
-          return null;
-        },
-        timeline: {
-          async refetch() {
-            return { entries: [] };
-          },
-        },
-      }),
-    },
-  };
-
-  const paseoHome = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-ro-"));
-  t.after(() => fs.rmSync(paseoHome, { recursive: true, force: true }));
-  const cleanup = contribute(server, { exec, now: () => nowMs, paseoHome });
-  try {
-    await Promise.resolve();
-    await Promise.resolve();
-    assert.ok(createBefore, "agent.create.before hook was not registered");
-
-    for (const modeId of ["auto", "plan"]) {
-      const res = await createBefore(
-        {
-          request: {
-            config: {
-              provider: "antigravity",
-              model: "gemini-4-hydrogen",
-              modeId,
-              systemPrompt: markerPrompt,
-              cwd: "/repo",
-            },
-            metadata: {},
-            workspaceId: null,
-          },
-        },
-        { paseo },
-      );
-      assert.equal(res.metadata[READ_ONLY_META], true, modeId);
-    }
-
-    for (const [provider, model, modeId] of [
-      ["antigravity", "gemini-4-hydrogen", "full-access"],
-      ["antigravity", "gemini-4-hydrogen", "default"],
-      ["claude", "claude-sonnet-5-5", "bypassPermissions"],
-      ["claude", "claude-sonnet-5-5", "acceptEdits"],
-    ]) {
-      const res = await createBefore(
-        {
-          request: {
-            config: {
-              provider,
-              model,
-              modeId,
-              systemPrompt: markerPrompt,
-              cwd: "/repo",
-            },
-            metadata: {},
-            workspaceId: null,
-          },
-        },
-        { paseo },
-      );
-      assert.equal(res.metadata[READ_ONLY_META], undefined, modeId);
-    }
-  } finally {
-    cleanup();
-  }
 });

@@ -14,7 +14,7 @@ The agent looks around first, then asks you a few rounds of questions with the d
 
 ## Instructions for the agent
 
-You are installing signalbox from `https://github.com/veqzo/signalbox` on the user's own computer. signalbox is a multi-agent setup: a main session plans and writes GitHub issues, workers on Claude Code or agy build one ticket each, and guard hooks run in every agent. It was written for one person's stack (Kotlin, Python, React, MongoDB, Docker on a VPS, OpenBao). Adapt it. Do not copy it blindly.
+You are installing signalbox from `https://github.com/veqzo/signalbox` on the user's own computer. The main session plans and writes GitHub issues. Paseo starts workers on Claude Code, OpenCode, or agy. Adapt the templates to the user's stack.
 
 ### Ground rules
 
@@ -59,10 +59,10 @@ git clone --depth 50 https://github.com/veqzo/signalbox.git <temp>/signalbox
 
 | Path | What it is |
 | --- | --- |
-| `plugin/` | Claude Code plugin `signalbox`: 26 skills, the `security-reviewer` subagent, `/verify`, guard hooks, a status band |
+| `plugin/` | Claude Code plugin `signalbox` with 28 skills, the `security-reviewer` subagent, `/verify`, guard hooks, and a status band |
 | `setup/CLAUDE.md`, `setup/rules/`, `setup/settings.json` | The author's global preferences, 11 rules and permissions. Templates, not copies. |
 | `setup/scripts/hooks/`, `setup/scripts/lib/` | Guard hooks (`bash-guard.js`, `agent-guard.js` with `agent-guard.json` and `agent-guard.no-paseo.json`), sync hooks, secret gate |
-| `setup/scripts/agents/sync-agents.js` | Writes rules, skills and hooks from the source folder into the agy and Codex config |
+| `setup/scripts/agents/sync-agents.js` | Writes agy and Codex configuration and generates the OpenCode instructions and modes |
 | `setup/paseo/` | Paseo config sources: `config.base.jsonc`, `presets/` (`both`, `claude-only`, `agy-only`), `hosts/`, the `agent-policy` plugin |
 | `setup/scripts/paseo/build-config.js`, `setup/scripts/setup/apply.js` | Build and apply the Paseo config |
 | `setup/docker/paseo-vps/` | Paseo host in Docker for a VPS |
@@ -73,7 +73,7 @@ Read `README.md`, `docs/workflow.md` and, if Paseo comes into play, `docs/paseo.
 
 Collect facts. Do not ask for anything you can find yourself.
 
-1. **Agents:** `claude --version`, `agy --version`, `codex --version`, `paseo --version`. Signed-in state only from `--version` and `status` commands, never from token files.
+1. **Agents:** `claude --version`, `agy --version`, `opencode --version`, `codex --version`, `paseo --version`. Use status commands to check sign-in. Treat auth files as credentials.
 2. **Tools:** `git`, `node`, `gh`, `glab`, `docker`, and the stack tools: `python`, `uv`, `java`, `gradle`, `npm`, `pnpm`, `yarn`, `bun`, `go`, `cargo`, `ruff`, `ktlint`, `prettier`, and secret managers (`bao`, `vault`, `op`, `doppler`).
 3. **Existing config:** `~/.claude/` (`CLAUDE.md`, `settings.json`, `rules/`, `skills/`, `claude plugin list`), `~/.gemini/config/` (`AGENTS.md`, `rules/`, `skills/`), `~/.codex/AGENTS.md`. Is the source folder a git repo (`git -C <dir> remote -v`)?
 4. **Projects:** ask for one to five project folders (or none). In each, read manifests and config only: `package.json`, lockfiles, `pyproject.toml`, `build.gradle.kts`, `go.mod`, `Cargo.toml`, `Dockerfile`, `compose*.yml`, `.github/workflows/`, and `git remote -v` (GitHub, GitLab or none). Do not open `.env` files.
@@ -89,7 +89,7 @@ The agents decide the **preset**. It controls the Paseo profiles, the provider f
 | Claude only | no | — | `agent-guard.no-paseo.json` | Claude subagents (`general-purpose` on Sonnet, `Explore` on Haiku) |
 | Claude only | yes | `claude-only` | `agent-guard.json` | Paseo profiles on Claude |
 | agy only | yes | `agy-only` | — (no Claude Code) | Paseo profiles on agy |
-| Both | yes | `both` | `agent-guard.json` | Paseo profiles on both, with fallback at a cap |
+| Claude Code, agy, OpenCode Go | yes | `both` | `agent-guard.json` | Claude and agy with cap fallback, plus Go exploration and bounded implementation |
 | agy only | no | — | — | None. Best effort: skills, rules and guards only. |
 | Both | no | — | `agent-guard.no-paseo.json` | Claude subagents; agy gets skills, rules and guards |
 
@@ -97,7 +97,7 @@ The agents decide the **preset**. It controls the Paseo profiles, the provider f
 
 Ask in this order. One round per topic, up to five numbered questions per round. Fill in the detected answer as the recommendation, so the user can accept with one word. Skip a question that the facts already answer.
 
-1. **Agents and providers:** Which agents do they use (Claude Code, agy, Codex)? Which subscriptions do they have? Confirm the row in step 4. Warn now if agy is in play with Paseo: Google's Antigravity terms exclude headless CLI use inside third-party coding agents for consumer plans and name account suspension as a possible result. The user decides.
+1. **Agents and providers:** Which agents do they use (Claude Code, agy, OpenCode, Codex)? Which subscriptions do they have? Confirm the row in step 4. Warn now if agy is in play with Paseo: Google's Antigravity terms exclude headless CLI use inside third-party coding agents for consumer plans and name account suspension as a possible result. The user decides.
 2. **Paseo and hosts:** Do they use Paseo, or want it? Which hosts: this computer (`windows-pc`, `macbook`, or a new host file), a VPS in Docker? Usage caps per provider (keep the defaults if unsure).
 3. **Tracker:** Where do they keep work: GitHub Issues (`gh`), GitLab Issues (`glab`), or local Markdown files in `.scratch/` (no remote needed)? Recommend the host of their project remotes. Which projects get the workflow?
 4. **Stack:** languages, frameworks, database, frontend, deploy target, secret manager. Which scoped rules apply (`python.md`, `kotlin.md`, `mongodb.md`, `docker.md`, `frontend.md`, `ui-design.md`, `security.md`, `testing.md`; recommend `security.md` and `testing.md` for everyone)? A stack without a rule (Go, PostgreSQL) gets a new rule in step 8.3. Answer style, and how much the agent may do without asking.
@@ -126,7 +126,7 @@ Do only the parts that the plan names.
 
 2. **`CLAUDE.md`** in the source folder: write it from the interview. Use `setup/CLAUDE.md` for structure and tone: short, one line per preference, stack detail in rules. Replace the author's stack, infra and secret manager.
    - Without Paseo: remove the `Delegation` section (inside `<!-- orchestrator -->` markers) and the VPS line in the GitHub section. Change the subagent line in "Working style" to: `general-purpose` (Sonnet) for building and `Explore` (Haiku) for broad searches; `security-reviewer` and `web-fetch` as before.
-   - With agy or Codex: keep the `<!-- claude-only -->` and `<!-- orchestrator -->` markers; `sync-agents.js` uses them. Otherwise remove them.
+   - With agy, OpenCode, or Codex, keep the `<!-- claude-only -->` and `<!-- orchestrator -->` markers for `sync-agents.js`.
    - Remove "Shell on Windows" without a Windows machine, and the RTK line without RTK. Keep it under about 50 lines. On merge, keep the user's line where two lines cover the same topic.
 
 3. **Rules** into `<source>/rules/`: `coding-style.md`, `git-workflow.md` and the scoped rules for the stack. In each copied rule, replace or remove the author's specifics (`OpenBao`, `Dokploy`, `Traefik`, `Cloudflare`, `Ktor`, `Motor`, `PyMongo`, `Gradle`, `Testcontainers`, `Scrapling`, `chrome-devtools`). Rewrite the "Dokploy and Traefik" section of `docker.md` for their deploy target. Copy `web-research.md` only if they have a similar fetch MCP server. Keep the `paths:` frontmatter. A new stack rule follows the shape of `python.md`, under about 80 lines; show it to the user.
@@ -151,10 +151,12 @@ Do only the parts that the plan names.
    - Copy `setup/paseo/`, `setup/scripts/paseo/` and `setup/scripts/setup/` into the source folder with the same paths. Replace the author's values in `paseo/hosts/` and the caps with the user's. Never write a token into these files.
    - Build with the preset from step 4: `node <source>/scripts/paseo/build-config.js --host <host> --preset <preset> --dry-run`. Show the output. Set `PASEO_CONFIG_PRESET` (and `PASEO_CONFIG_HOST`) for the user, the same way as `AGENT_SOURCE_DIR`.
    - Apply only after the user quits Paseo and agrees: `node <source>/scripts/setup/apply.js --host <host>`. A one-provider preset also writes the agent-policy settings with the fallback off.
-   - In Paseo, the user turns on plugin execution in **Settings → Plugins** and enables **agent-policy**. The user signs in to Paseo, Claude Code and agy themselves.
-   - **VPS:** follow `setup/docker/paseo-vps/README.md`. Set `PASEO_CONFIG_PRESET` and match `INSTALL_CLAUDE` and `INSTALL_AGY` to it (`claude-only`: `INSTALL_AGY=false`; `agy-only`: `INSTALL_CLAUDE=false`). `compose.yaml` passes `PASEO_CONFIG_PRESET` into the container for `apply.sh` and passes the build flags to the image build.
+   - In Paseo, the user enables **agent-policy** in **Settings → Plugins** and signs in to the CLIs for the selected preset.
+   - With OpenCode Go, preview the generated files with `node <source>/scripts/agents/sync-agents.js --only opencode --dry-run` before applying. The user connects Go with `opencode auth login` and supplies `OPENCODE_GO_API_KEY` through the daemon environment for usage checks. Show the explorer and implementer modes and explain shell access before enabling Go workers. [OpenCode Go setup](docs/paseo.md#opencode-go)
+   - **VPS:** follow `setup/docker/paseo-vps/README.md`. Set `PASEO_CONFIG_PRESET` and match `INSTALL_CLAUDE`, `INSTALL_AGY`, and `INSTALL_OPENCODE` to it. Set `INSTALL_OPENCODE=false` for `claude-only` and `agy-only`.
 
 8. **Tracker and workflow:** `/setup-matt-pocock-skills` is a manual skill, so you cannot start it as a command. Read `plugin/skills/setup-matt-pocock-skills/SKILL.md` (with the templates next to it) and follow it in each project from step 5, with the tracker answer filled in. It writes `docs/agents/issue-tracker.md`, `docs/agents/triage-labels.md` and `docs/agents/domain.md`, and creates the labels `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` and `wontfix`. With Paseo, also follow `plugin/skills/worktree-setup/SKILL.md` per project, so each worker worktree installs dependencies and has a `check` script.
+   - For GitHub ticket routing, copy the [Ticket routing section](docs/agents.md#ticket-routing) into each project's `docs/agents.md`. Keep the heading so `/route-tickets` and `/implement-spec` can find the rules.
 
 9. **Machine sync** (optional): copy `setup/scripts/hooks/sync.sh`, `push.sh`, `secret-gate.js` and `setup/scripts/lib/secret-scan.js` into the source folder. Copy `setup/claude-dir.gitignore` to `<source>/.gitignore`. It is a whitelist; without it `push.sh` would push credentials and history. Add `paseo/` and `docker/` only with Paseo. Merge the `hooks` block of `setup/settings.sync-hooks.json` into `settings.json` and set `env.CLAUDE_CONFIG_REPO`. For agy only, the sync hooks do not run by themselves; tell the user to run `bash <source>/scripts/hooks/sync.sh` before a session. First push: `git init -b master`, add the remote, `git add -A`, run `node scripts/hooks/secret-gate.js` inside the source folder (it must exit 0), show `git status`, commit, push.
 
@@ -166,7 +168,7 @@ Do only the parts that the plan names.
       "installedAt": "<ISO time>",
       "sourceDir": "<absolute path>",
       "preset": "both | claude-only | agy-only | none",
-      "agents": { "claude": true, "agy": true, "codex": false },
+      "agents": { "claude": true, "agy": true, "opencode": true, "codex": false },
       "paseo": { "hosts": ["windows-pc"], "vps": false },
       "tracker": "github | gitlab | local",
       "projects": ["<absolute path>"],
@@ -189,6 +191,7 @@ Do only the parts that the plan names.
   node -e "const { spawnSync } = require('child_process'); const r = spawnSync('node', [process.argv[1]], { input: JSON.stringify({ tool_name: 'Agent', tool_input: { subagent_type: 'general-purpose' } }), encoding: 'utf8', env: { ...process.env, AGENT_GUARD_CONFIG: process.argv[2] } }); console.log(r.stdout)" <plugin-folder>/scripts/hooks/agent-guard.js <source>/agent-guard.json
   ```
 - agy: `~/.gemini/config/AGENTS.md` starts with the sync marker, and `~/.gemini/config/hooks.json` points into the source folder.
+- OpenCode Go: confirm the generated explorer and implementer modes and check that Paseo lists the Go models. Check the usage reading in Agent Policy without displaying the key.
 - Paseo: `build-config.js --check` exits 0 after the apply, and the profiles show up in Paseo with the preset's provider.
 - Tracker: `docs/agents/issue-tracker.md` exists in each chosen project; for GitHub, `gh label list` shows the five labels.
 - Sync: `git -C <source> status` shows no credentials, history or `projects/` as tracked or staged.

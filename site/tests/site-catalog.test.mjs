@@ -138,7 +138,7 @@ describe('site catalog', () => {
 
     assert.deepEqual(
       GUIDES.map((g) => g.slug),
-      ['workflow', 'paseo', 'bash-guard', 'reference'],
+      ['workflow', 'paseo', 'agents', 'bash-guard', 'reference'],
     );
 
     assert.deepEqual(getPaginationMeta(catalog, '/skills/to-tickets/'), {
@@ -178,15 +178,17 @@ describe('site catalog', () => {
     assert.equal(items.length, 1 + 1 + GUIDES.length);
   });
 
-  it('assigns lever numbers 01 through 26 on the real repo skill pages', () => {
+  it('assigns lever numbers 01 through 28 on the real repo skill pages', () => {
     const catalog = buildSiteCatalog({ skillPagesDir: realSkillPagesDir });
-    assert.equal(catalog.skills.length, 26);
+    assert.equal(catalog.skills.length, 28);
     assert.equal(catalog.skills[0].leverNumber, '01');
     assert.equal(catalog.skills[0].slug, 'grill-with-docs');
     assert.equal(catalog.bySlug.get('implement-spec')?.leverNumber, '05');
     assert.equal(catalog.bySlug.get('tdd')?.leverNumber, '07');
     assert.equal(catalog.bySlug.get('tdd')?.isWorker, true);
     assert.equal(catalog.skills[25].leverNumber, '26');
-    assert.equal(catalog.skills[25].slug, 'writing-for-agents');
+    assert.equal(catalog.skills[25].slug, 'wayfinder');
+    assert.equal(catalog.skills[27].leverNumber, '28');
+    assert.equal(catalog.skills[27].slug, 'writing-for-agents');
   });
 });

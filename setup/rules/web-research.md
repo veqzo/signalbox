@@ -1,6 +1,6 @@
 # Web Research and Blocked Pages
 
-Search with `WebSearch`, read known URLs with `WebFetch`, prefer primary sources. If the session has no `WebFetch` tool, use the `web-fetch` agent.
+Search with `WebSearch`, read known URLs with `WebFetch`, prefer primary sources. Use the Claude Haiku `web-fetch` agent for single-page fetches when the session has no `WebFetch` tool; delegate large multi-source research to the Paseo `explorer` profile (OpenCode).
 
 When a fetch is blocked or empty (HTTP 401/403/429/503, Cloudflare or captcha page, "enable JavaScript", bot check, empty SPA shell), do not retry it. Use the **Scrapling MCP** (server `scrapling`, tools `mcp__scrapling__*`; if not loaded, `ToolSearch` for `scrapling` first) and follow the tool order from the server's own instructions: plain HTTP first, a browser tool only for JavaScript or strong bot protection.
 

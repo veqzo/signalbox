@@ -41,9 +41,13 @@ Switch the account (manual only, no rotation, never copy token files):
 2. Check with `agy usage --json`.
 3. In agent-policy, press refresh. After an auth error, agent-policy stops polling until you refresh.
 
-Models: agents use only Gemini models. The profiles pick the model (`implementer`, `implementer-fast`: Hydrogen; `implementer-hard`: Orchestrator (Neon); `reviewer`: Neon). agent-policy replaces any other antigravity model with `gemini-4-hydrogen`. `sync-agents.js` (part of `apply.js`) sets the default for a plain `agy` run to `Gemini 4 Hydrogen (High)` in `~/.gemini/antigravity-cli/settings.json` and keeps the other keys.
+The default Antigravity implementer and reviewer use Hydrogen. The hard implementer uses Neon for technical escalation. Agent Policy replaces disallowed Antigravity models with Hydrogen.
 
 If a headless `/login` on the VPS shows no URL and code, report it. Do not set `SSH_CONNECTION` in the provider env.
+
+## OpenCode Go
+
+The `both` preset adds OpenCode for exploration and routed fast and standard tickets. Run `sync-agents.js --only opencode` to install the modes on the daemon host. Connect OpenCode Go and supply the daemon usage key. [OpenCode setup and permissions](../../docs/paseo.md#opencode-go)
 
 ## Plugins
 

@@ -21,7 +21,10 @@ FROM ${PASEO_IMAGE}
 ARG TARGETARCH
 ARG INSTALL_CLAUDE=true
 ARG INSTALL_AGY=true
+ARG INSTALL_OPENCODE=true
 ARG CLAUDE_CODE_VERSION=2.1.332
+# Keep in step with the version that docs/agents.md records as tested.
+ARG OPENCODE_VERSION=2.4.6
 ARG JDK_MAJOR=21
 ARG RTK_VERSION=1.3.0
 ARG RTK_SHA256_AMD64=46aee9a5e80b182a60b3c3b3f75d4265ba01fe63e99814011cbec7cdbfab9c0c
@@ -118,6 +121,20 @@ RUN set -eux; \
         echo "Skipping Claude Code (INSTALL_CLAUDE=${INSTALL_CLAUDE})" ;; \
       *) \
         echo "Invalid INSTALL_CLAUDE=${INSTALL_CLAUDE} (expected true/false or 1/0)" >&2; exit 1 ;; \
+    esac
+
+# OpenCode CLI, pinned and owned by root like Claude Code. Sign in at run time;
+# the sign-in stays in the home volume.
+RUN set -eux; \
+    case "${INSTALL_OPENCODE}" in \
+      true|1) \
+        npm install -g "@opencode/cli@${OPENCODE_VERSION}"; \
+        npm cache clean --force; \
+        opencode --version ;; \
+      false|0) \
+        echo "Skipping OpenCode (INSTALL_OPENCODE=${INSTALL_OPENCODE})" ;; \
+      *) \
+        echo "Invalid INSTALL_OPENCODE=${INSTALL_OPENCODE} (expected true/false or 1/0)" >&2; exit 1 ;; \
     esac
 
 # Antigravity CLI from the pinned release. The SHA-512 is committed in this

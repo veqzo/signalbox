@@ -1,169 +1,91 @@
-import { execFile } from "node:child_process";
-import fs from "node:fs/promises";
 import path from "node:path";
 import type {
   PluginHandlerContext,
   PluginHookAgent,
   PluginHookContext,
+  PluginTurnOutcome,
   PluginServerContext,
 } from "@getpaseo/plugin/server";
-import { windowFromUsedPct } from "@getpaseo/plugin/server/usage";
-import { z } from "zod";
 import { guardSettings } from "./shared/settings.ts";
+import { readHandoffOptions, readStatus, refreshStatus, sendTest } from "./shared/rpc.ts";
+import { Guard, policySettings, type ExecFn, type FetchFn, type Settings } from "./server/guard.ts";
 import {
-  readHandoffOptions,
-  readStatus,
-  refreshStatus,
-  sendTest,
-  type HandoffModelOption,
-  type HandoffProfileOption,
-} from "./shared/rpc.ts";
-import { Guard, policySettings, withTimeout, type ExecFn, type Settings } from "./server/guard.ts";
+  DELEGATION_META,
+  PERMISSION_CHECK_DELAY_MS,
+  ParentReports,
+  PermissionFollowUps,
+  isForwardableMetadata,
+  recoverForwardedDelegation,
+  terminalMessage,
+} from "./server/delegation.ts";
 import { HANDOFF_META, HandoffManager } from "./server/handoff.ts";
 import { createNotifier, type Alert } from "./server/notify.ts";
+import { createEventLog, extractRoutingLabels, type EventLog, type RoutingLabels } from "./server/event-log.ts";
 import {
   READ_ONLY_META,
+  extractShellCommand,
   implementerPermissionDecision,
-  repoFromRemoteUrl,
   isShellRequest,
-  parseCheckCommand,
   readOnlyPermissionDecision,
   withReadOnlyFlag,
 } from "./server/readonly.ts";
+import { routerPermissionDecision } from "./server/router-permissions.ts";
+import { openCodeLaunchError, pinOpenCodeApproval } from "./server/opencode-launch.ts";
+import { ROUTING_REASON_META } from "./server/routing-guard.ts";
 import {
   CLAUDE,
   GEMINI,
-  capCheck,
+  OPENCODE,
   decide,
-  isFreshNumbers,
+  isOpenCodeGoModel,
   mergeAgentConfig,
   overCap,
   pollWindowMs,
-  type Caps,
-  type Usage,
 } from "./server/policy.ts";
 import {
   ROLE_META,
   matchProfile,
   roleOfProfileId,
-  workerBlockReason,
   type ProfileLike,
   type ProfileMatchConfig,
   type Role,
-  type WorkerAction,
 } from "./server/roles.ts";
-import {
-  collectSwitchHints,
-  detectThirdPartyIncrease,
-  isLimitMessage,
-  markLimited,
-} from "./server/usage.ts";
+import { isLimitMessage, markLimited } from "./server/usage.ts";
 import { defaultPaseoHome, migrateHostSettingsFile } from "./server/settings-migration.ts";
+import {
+  checkWorkerBlock,
+  readWorkspaceRepo,
+  readWorkspaceShellContext,
+} from "./server/workspace-context.ts";
+import { createUsagePoller } from "./server/usage-polling.ts";
+import { createOpenGuard } from "./server/open-guard.ts";
+import { createPermissionTracker } from "./server/permission-tracking.ts";
+import { buildHandoffOptions } from "./server/handoff-options.ts";
+import { registerAntigravityUsageSource } from "./server/usage-sources.ts";
 
 const META = {
   model: "agent-policy.model",
   fallbackFrom: "agent-policy.fallbackFrom",
   reason: "agent-policy.reason",
+  profile: "agent-policy.profile",
 } as const;
-const NAMES: Record<string, string> = { [GEMINI]: "Antigravity", [CLAUDE]: "Claude" };
+const NAMES: Record<string, string> = { [GEMINI]: "Antigravity", [CLAUDE]: "Claude", [OPENCODE]: "OpenCode Go" };
 
 /** Limit messages are the whole reply. Long text only quotes one, e.g. while editing this plugin. */
 const MAX_LIMIT_TEXT = 400;
 
-const MODEL_LIST_TIMEOUT_MS = 5_000;
-
-function resolveCreationRole(
-  config: ProfileMatchConfig,
-  metadata: Readonly<Record<string, unknown>> | undefined,
-  profiles: readonly ProfileLike[],
-  handoff: HandoffManager,
-): Role {
-  const matched = matchProfile(config, profiles);
-  if (matched) return roleOfProfileId(matched.id);
-
-  const fromAgentId = metadata?.[HANDOFF_META.fromAgentId];
-  const handoffProfile = metadata?.[HANDOFF_META.profile];
-  if (
-    typeof fromAgentId === "string" &&
-    handoff.isPendingFrom(fromAgentId) &&
-    typeof handoffProfile === "string" &&
-    (profiles.length === 0 || profiles.some((profile) => profile.id === handoffProfile))
-  ) {
-    return roleOfProfileId(handoffProfile);
-  }
-  return "unknown";
-}
-
-async function readPaseoJsonCheck(dir: string): Promise<string | null> {
-  const filePath = path.join(dir, "paseo.json");
-  let raw: string;
-  try {
-    raw = await fs.readFile(filePath, "utf8");
-  } catch (error) {
-    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-    if (code !== "ENOENT") {
-      console.warn(
-        `[agent-policy] failed to read ${filePath}:`,
-        error instanceof Error ? error.message : String(error),
-      );
-    }
-    return null;
-  }
-  return parseCheckCommand(raw);
-}
-
-async function readWorkspaceShellContext(
-  agent: Pick<PluginHookAgent, "cwd" | "workspaceId">,
-  paseo: PluginHookContext["paseo"],
-): Promise<{ checkCommand: string | null; workspaceDir: string }> {
-  const fromCwd = await readPaseoJsonCheck(agent.cwd);
-  if (!agent.workspaceId) return { checkCommand: fromCwd, workspaceDir: agent.cwd };
-  const ws = await paseo.workspaces
-    ?.ref(agent.workspaceId)
-    ?.refresh?.()
-    .catch((error) => {
-      console.warn(
-        `[agent-policy] failed to refresh workspace ${agent.workspaceId}:`,
-        error instanceof Error ? error.message : String(error),
-      );
-      return null;
-    });
-  const wsDir = typeof ws?.workspaceDirectory === "string" && ws.workspaceDirectory ? ws.workspaceDirectory : null;
-  if (fromCwd) return { checkCommand: fromCwd, workspaceDir: wsDir ?? agent.cwd };
-  if (!wsDir || wsDir === agent.cwd) return { checkCommand: null, workspaceDir: agent.cwd };
-  return { checkCommand: await readPaseoJsonCheck(wsDir), workspaceDir: wsDir };
-}
-
-/** "owner/name" of the workspace's GitHub origin, or null when git fails or the remote is not GitHub. */
-function readWorkspaceRepo(dir: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile("git", ["-C", dir, "remote", "get-url", "origin"], { timeout: 3000, encoding: "utf8" }, (error, stdout) => {
-      resolve(error ? null : repoFromRemoteUrl(stdout));
-    });
-  });
-}
-
-async function checkWorkerBlock(
-  agentId: string,
-  action: WorkerAction,
-  paseo: PluginHookContext["paseo"],
-): Promise<string | null> {
-  try {
-    const refreshed = await paseo.agents.ref(agentId).refresh();
-    if (!refreshed) return null;
-    return workerBlockReason(refreshed.agent.metadata?.[ROLE_META], action);
-  } catch (error) {
-    console.warn(
-      `[agent-policy] worker guard failed for ${agentId}:`,
-      error instanceof Error ? error.message : String(error),
-    );
-    return null;
-  }
-}
-
 export default function contribute(
   server: PluginServerContext,
-  deps?: { exec?: ExecFn; now?: () => number; paseoHome?: string },
+  deps?: {
+    exec?: ExecFn;
+    fetch?: FetchFn;
+    openCodeApiKey?: string;
+    now?: () => number;
+    paseoHome?: string;
+    host?: string;
+    permissionCheckDelayMs?: number;
+    eventLog?: EventLog;
+  },
 ) {
   try {
     migrateHostSettingsFile(deps?.paseoHome);
@@ -176,11 +98,60 @@ export default function contribute(
   const settings = server.registerSettings(guardSettings);
   const clock = deps?.now ?? Date.now;
   const nowDate = () => new Date(clock());
-  const guard = new Guard(deps?.exec, clock);
+  const guard = new Guard(deps?.exec, clock, {
+    fetch: deps?.fetch,
+    openCodeApiKey: deps?.openCodeApiKey,
+  });
   const handoff = new HandoffManager({ now: clock });
+  const optedInAgents = new Map<string, string>();
+  const activeDelegationTurns = new Set<string>();
+  const parentReports = new ParentReports();
+  const permissionFollowUps = new PermissionFollowUps(
+    deps?.permissionCheckDelayMs ?? PERMISSION_CHECK_DELAY_MS,
+    parentReports,
+  );
   const paseoHome = deps?.paseoHome ?? defaultPaseoHome();
+  const pluginSettingsDir = path.join(paseoHome, "plugin-settings", "agent-policy");
+  const eventLog =
+    deps?.eventLog ??
+    createEventLog({
+      dir: pluginSettingsDir,
+      host: deps?.host,
+      now: clock,
+    });
+  const agentLabels = new Map<string, RoutingLabels>();
+  const agentRuns = new Map<
+    string,
+    {
+      startedAt: number;
+      turns: number;
+      finalState?: string;
+      openCodeStart?: { fiveHourPct: number | null; weeklyPct: number | null; monthlyPct?: number | null };
+    }
+  >();
+  const labelsFor = (agentId: string | undefined, metadata?: Readonly<Record<string, unknown>>): RoutingLabels | undefined =>
+    extractRoutingLabels(
+      metadata,
+      agentId ? (agentLabels.get(agentId) as Readonly<Record<string, unknown>> | undefined) : undefined,
+    );
+  const permissionTracker = createPermissionTracker(eventLog, labelsFor);
+
   const notifier = createNotifier(server, clock, {
-    stateFile: path.join(paseoHome, "plugin-settings", "agent-policy", "cap-state.json"),
+    stateFile: path.join(pluginSettingsDir, "cap-state.json"),
+    onDeliver: (alert, delivery) => {
+      eventLog.write({
+        type: "notification",
+        ...(alert.agentId ? { agentId: alert.agentId } : {}),
+        ...(alert.agentId && agentLabels.get(alert.agentId) ? { labels: agentLabels.get(alert.agentId) } : {}),
+        title: alert.title,
+        body: alert.body,
+        key: alert.key,
+        priority: alert.priority,
+        tags: alert.tags,
+        push: delivery.push,
+        ntfy: delivery.ntfy,
+      });
+    },
   });
   let current: Settings | null = null;
   let lastPaseo: PluginHandlerContext["paseo"] | null = null;
@@ -211,126 +182,19 @@ export default function contribute(
     timer.unref?.();
   };
 
-  const announceProviderCap = (
-    provider: typeof GEMINI | typeof CLAUDE,
-    usage: Usage | undefined,
-    caps: Caps,
-    values: Settings,
-    now: Date,
-    agentId?: string,
-  ) => {
-    const maxAgeMs = pollWindowMs(values.pollSeconds);
-    const status = capCheck(usage, caps, now, maxAgeMs);
-    if (status) {
-      const other = provider === GEMINI ? CLAUDE : GEMINI;
-      const singleProvider = values.providerMode !== "auto";
-      const resetIso = status.resetsAtMs !== null ? new Date(status.resetsAtMs).toISOString() : null;
-      const resetNote = resetIso ? ` Resets at ${resetIso}.` : "";
-      const limitUntil = singleProvider ? resetIso : usage?.limitUntil;
-      const summary =
-        status.reason === "limit message" && limitUntil
-          ? `Capped until about ${limitUntil}.`
-          : `${status.reason}.${singleProvider ? resetNote : ""}`;
-      const action = singleProvider
-        ? `New starts are blocked (${values.providerMode}).`
-        : `New ${NAMES[provider]} agents fall back to ${NAMES[other]}.`;
-      const body = `${summary} ${action}`;
-      void notifier.cap(
-        {
-          provider,
-          title: `${NAMES[provider]} is over its cap`,
-          body,
-          resetsAtMs: status.resetsAtMs,
-          priority: 4,
-          tags: status.reason === "limit message" ? ["rotating_light"] : ["warning"],
-          ...(agentId ? { agentId } : {}),
-        },
-        values.ntfy,
-      );
-      return;
-    }
-    const fresh = Boolean(
-      usage &&
-        !usage.error &&
-        !usage.estimate &&
-        (usage.fiveHourPct !== null || usage.weeklyPct !== null) &&
-        isFreshNumbers(usage, now.getTime(), maxAgeMs),
-    );
-    notifier.syncCap(provider, fresh);
-  };
-
-  /** Sends one cap alert per provider per capped period, shared by poll, limit message, and agent paths. */
-  const announceCaps = (values: Settings, source?: { provider: typeof GEMINI | typeof CLAUDE; agentId?: string }) => {
-    if (disposed) return;
-    const now = nowDate();
-    const policy = policySettings(values);
-    const { gemini, claude } = guard.snapshot(values, now);
-    if (values.providerMode !== "claude-only") {
-      announceProviderCap(
-        GEMINI,
-        gemini,
-        policy.caps.gemini,
-        values,
-        now,
-        source?.provider === GEMINI ? source.agentId : undefined,
-      );
-    }
-    if (values.providerMode !== "antigravity-only") {
-      announceProviderCap(
-        CLAUDE,
-        claude,
-        policy.caps.claude,
-        values,
-        now,
-        source?.provider === CLAUDE ? source.agentId : undefined,
-      );
-    }
-  };
-
-  const pollGemini = async (values: Settings, options?: { manual?: boolean }) => {
-    const report = await guard.pollGemini(values, options);
-    if (report.authError) {
-      return report;
-    }
-    if (report.gemini.error === null) {
-      for (const hint of collectSwitchHints(guard.gemini, values.switchHintPct, guard.sentSwitchHints)) {
-        notify({
-          title: "Google account near limit",
-          body: "Consider switching: run /logout and /login in agy.",
-          key: hint.key,
-          cooldownMs: 0,
-          priority: 3,
-          tags: ["warning"],
-        });
-      }
-      const increase = detectThirdPartyIncrease(guard.lastSuccessfulThirdParty, report.thirdParty);
-      if (increase) {
-        notify({
-          title: "Antigravity used Claude/GPT quota",
-          body: `Third-party quota increased (${increase}).`,
-          key: `third-party:${report.gemini.fetchedAt ?? clock()}`,
-          cooldownMs: 0,
-          priority: 4,
-          tags: ["rotating_light"],
-        });
-      }
-      guard.lastSuccessfulThirdParty = report.thirdParty;
-    }
-    announceCaps(values);
-    return report;
-  };
-
-  const pollAll = async (values: Settings) => {
-    const now = nowDate();
-    const shouldPollGemini =
-      values.providerMode !== "claude-only" && (!guard.authBlocked || guard.canRecheckAuthOnTimer(values, now));
-    const shouldPollClaude = values.providerMode !== "antigravity-only" && Boolean(lastPaseo);
-    await Promise.all([
-      shouldPollGemini ? pollGemini(values) : undefined,
-      shouldPollClaude && lastPaseo ? guard.pollClaude(lastPaseo) : undefined,
-    ]);
-    announceCaps(values);
-  };
+  const { openCodeUsageSnapshot, announceCaps, pollClaudeLogged, pollOpenCodeGoLogged, pollGemini, pollAll } =
+    createUsagePoller({
+      guard,
+      eventLog,
+      notifier,
+      notify,
+      clock,
+      nowDate,
+      agentLabels,
+      providerNames: NAMES,
+      isDisposed: () => disposed,
+      getLastPaseo: () => lastPaseo,
+    });
 
   const apply = (values: Settings) => {
     if (disposed) return;
@@ -364,84 +228,104 @@ export default function contribute(
     return state.values;
   };
 
-  server.registerUsageSource({
-    id: "agent-policy.antigravity",
-    label: "Antigravity",
-    providers: [GEMINI],
-    input: z.object({}),
-    async discover(scope) {
-      if (scope.kind === "session" && scope.provider !== GEMINI) return [];
-      const settingsNow = await values().catch(() => null);
-      if (settingsNow?.providerMode === "claude-only") return [];
-      return [{ key: "active", label: "Antigravity", provider: GEMINI, input: {} }];
-    },
-    async fetch() {
-      const settingsNow = await values();
-      if (settingsNow.providerMode === "claude-only") {
-        return { status: "error", error: "Antigravity is disabled (claude-only mode)" };
-      }
-      if (!guard.authBlocked && guard.geminiStale(settingsNow, nowDate())) {
-        await pollGemini(settingsNow);
-      }
-      const usage = guard.gemini;
-      if (!usage) {
-        return { status: "error", error: "No Antigravity usage data yet" };
-      }
-      if (usage.error && usage.fiveHourPct === null && usage.weeklyPct === null) {
-        return { status: "error", error: usage.error };
-      }
-      return {
-        status: "available",
-        ...(usage.fetchedAt ? { observedAt: usage.fetchedAt } : {}),
-        windows: [
-          windowFromUsedPct({
-            id: "five_hour",
-            label: "5-hour",
-            shortLabel: "5h",
-            summary: true,
-            utilizationPct: usage.fiveHourPct,
-            durationSeconds: 5 * 3600,
-            resetsAt: usage.fiveHourResetsAt ?? null,
-          }),
-          windowFromUsedPct({
-            id: "weekly",
-            label: "Weekly",
-            shortLabel: "wk",
-            summary: true,
-            utilizationPct: usage.weeklyPct,
-            durationSeconds: 7 * 86400,
-            resetsAt: usage.weeklyResetsAt ?? null,
-          }),
-        ],
-      };
-    },
+  registerAntigravityUsageSource(server, {
+    guard,
+    loadSettings: values,
+    nowDate,
+    pollGemini,
   });
 
-  server.addHook("agent.create.before", async ({ request }, { paseo }) => {
+  server.addHook("agent.create.before", async ({ request: incoming }, { paseo }) => {
     rememberPaseo(paseo);
+    const incomingLabels = extractRoutingLabels(incoming.metadata);
+    const launchError = incoming.config.internal ? null : openCodeLaunchError(incoming.config);
+    if (launchError) {
+      eventLog.write({
+        type: "create_agent",
+        ...(incomingLabels ? { labels: incomingLabels } : {}),
+        decision: "blocked",
+        provider: incoming.config.provider,
+        ...(incoming.config.model ? { model: incoming.config.model } : {}),
+        reason: launchError,
+      });
+      throw new Error(launchError);
+    }
+    const request = { ...incoming, config: pinOpenCodeApproval(incoming.config) };
+    const { [DELEGATION_META]: _callerDelegation, [META.model]: _callerModel, ...callerMetadata } = request.metadata ?? {};
     // Internal helpers (commit messages, titles) stay as configured.
-    if (request.config.internal) return { ...request, metadata: withReadOnlyFlag(request.metadata, {}) };
+    if (request.config.internal) {
+      eventLog.write({
+        type: "create_agent",
+        ...(incomingLabels ? { labels: incomingLabels } : {}),
+        decision: "allow",
+        provider: request.config.provider,
+        ...(request.config.model ? { model: request.config.model } : {}),
+        internal: true,
+      });
+      return { ...request, metadata: withReadOnlyFlag(callerMetadata, {}) };
+    }
 
     const daemonConfig = await paseo.config.get().catch(() => null);
     const profiles = daemonConfig?.config.agentProfiles ?? [];
-    const role = resolveCreationRole(request.config, request.metadata, profiles, handoff);
+    const matchedProfile = matchProfile(request.config, profiles);
+    const fromAgentId = request.metadata?.[HANDOFF_META.fromAgentId];
+    const handoffProfile = request.metadata?.[HANDOFF_META.profile];
+    const isPendingHandoff =
+      typeof fromAgentId === "string" &&
+      handoff.isPendingFrom(fromAgentId) &&
+      typeof handoffProfile === "string" &&
+      (profiles.length === 0 || profiles.some((profile) => profile.id === handoffProfile));
+    const role = matchedProfile
+      ? roleOfProfileId(matchedProfile.id)
+      : isPendingHandoff
+        ? roleOfProfileId(handoffProfile)
+        : "unknown";
+    const profileId = matchedProfile?.id ?? (isPendingHandoff ? handoffProfile : null);
     // Always overwrite any role the caller sent.
-    const baseMetadata: NonNullable<typeof request.metadata> = { ...request.metadata, [ROLE_META]: role };
+    const baseMetadata: NonNullable<typeof request.metadata> = {
+      ...callerMetadata,
+      [ROLE_META]: role,
+      ...(profileId ? { [META.profile]: profileId } : {}),
+      ...(isPendingHandoff ? { [ROUTING_REASON_META]: "usage-handoff" } : {}),
+    };
 
     const provider = request.config.provider;
-    if (provider !== GEMINI && provider !== CLAUDE) {
+    const isGoRequest = provider === OPENCODE && isOpenCodeGoModel(request.config.model);
+    if (provider !== GEMINI && provider !== CLAUDE && !isGoRequest) {
+      eventLog.write({
+        type: "create_agent",
+        ...(incomingLabels ? { labels: incomingLabels } : {}),
+        decision: "allow",
+        role,
+        provider,
+        ...(request.config.model ? { model: request.config.model } : {}),
+        ...(profileId ? { profile: profileId } : {}),
+        ...(isPendingHandoff ? { reason: "usage-handoff" } : {}),
+      });
       return { ...request, metadata: withReadOnlyFlag(baseMetadata, request.config) };
     }
     const settingsNow = await values();
     const checkedAt = nowDate();
     const pollGeminiUpfront =
+      !isGoRequest &&
       settingsNow.providerMode !== "claude-only" &&
       (!guard.gemini ||
         ((provider === GEMINI || settingsNow.providerMode === "antigravity-only") && guard.canRecheckAuth(checkedAt)));
-    const pollClaudeUpfront = settingsNow.providerMode !== "antigravity-only" && guard.claudeStale(settingsNow, checkedAt);
-    await Promise.all([
-      pollClaudeUpfront ? guard.pollClaude(paseo) : undefined,
+    const pollClaudeUpfront =
+      !isGoRequest && settingsNow.providerMode !== "antigravity-only" && guard.claudeStale(settingsNow, checkedAt);
+    const pollOpenCodeUpfront = isGoRequest && guard.opencodeStale(settingsNow, checkedAt);
+    const listOpenCodeModels =
+      isGoRequest && typeof paseo.providers?.listModels === "function"
+        ? paseo.providers
+            .listModels("opencode", request.config.cwd ? { cwd: request.config.cwd } : undefined)
+            .then((res) => res?.models)
+            .catch(() => undefined)
+        : Promise.resolve(undefined);
+    const [, , , openCodeModels] = await Promise.all([
+      pollClaudeUpfront ? pollClaudeLogged(paseo) : undefined,
       pollGeminiUpfront ? pollGemini(settingsNow) : undefined,
+      pollOpenCodeUpfront ? pollOpenCodeGoLogged() : undefined,
+      listOpenCodeModels,
     ]);
     if (
       !pollGeminiUpfront &&
@@ -468,6 +352,7 @@ export default function contribute(
       profiles,
       settings: policySettings(settingsNow),
       ...guard.snapshot(settingsNow, now),
+      openCodeModels,
       geminiSignedOut: guard.authBlocked,
       now,
     });
@@ -476,6 +361,8 @@ export default function contribute(
     // Reviewer profiles (plan mode, read-only system prompt) get the read-only flag on the final
     // config, so a reviewer falling back to reviewer-claude keeps it. Caller flags are dropped.
     const metadata: NonNullable<typeof request.metadata> = withReadOnlyFlag(baseMetadata, finalConfig);
+    const replacement = handoff.replacementDelegation(request.metadata);
+    if (replacement && isForwardableMetadata(metadata)) metadata[DELEGATION_META] = replacement;
     if (decision.config.model) metadata[META.model] = decision.config.model;
     const event = decision.event;
     if (event?.kind === "fallback") {
@@ -484,7 +371,7 @@ export default function contribute(
     }
     if (event?.kind === "model") {
       notify({
-        title: "Antigravity model replaced",
+        title: finalConfig.provider === OPENCODE ? "OpenCode Go model replaced" : "Antigravity model replaced",
         body: event.from ? `Replaced ${event.from} with ${event.to}.` : `Set model to ${event.to}.`,
         key: `model:${event.from ?? "none"}:${event.to}`,
         cooldownMs: 0,
@@ -492,6 +379,30 @@ export default function contribute(
         tags: ["warning"],
       });
     }
+    const decisionLabels = extractRoutingLabels(metadata);
+    const decisionKind =
+      event?.kind === "blocked"
+        ? "blocked"
+        : event?.kind === "fallback"
+          ? "fallback"
+          : event?.kind === "model"
+            ? "model"
+            : "allow";
+    eventLog.write({
+      type: "create_agent",
+      ...(decisionLabels ? { labels: decisionLabels } : {}),
+      decision: decisionKind,
+      role,
+      provider: finalConfig.provider,
+      ...(finalConfig.model ? { model: finalConfig.model } : {}),
+      ...(profileId ? { profile: profileId } : {}),
+      ...(event?.kind === "fallback" ? { fromProvider: event.from, reason: event.reason } : {}),
+      ...(event?.kind === "model" ? { fromModel: event.from } : {}),
+      ...(event?.kind === "blocked" ? { reason: event.reason } : {}),
+      ...(event?.kind !== "fallback" && event?.kind !== "blocked" && isPendingHandoff
+        ? { reason: "usage-handoff" }
+        : {}),
+    });
     if (event?.kind === "blocked") {
       throw new Error(event.reason);
     }
@@ -503,24 +414,22 @@ export default function contribute(
     };
   });
 
+  const openGuard = createOpenGuard({
+    guard,
+    handoff,
+    eventLog,
+    agentLabels,
+    optedInAgents,
+    profileMetaKey: META.profile,
+    clock,
+    getCurrentSettings: () => current,
+    loadSettings: values,
+    notify,
+  });
+
   server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     rememberPaseo(paseo);
-    if (request.reason !== "create") return undefined;
-    const parentId = request.labels["paseo.parent-agent-id"];
-    if (!parentId) return undefined;
-    const reason = await checkWorkerBlock(parentId, "create_agent", paseo);
-    if (!reason) return undefined;
-    if (!current) await values().catch(() => null);
-    notify({
-      title: "Blocked worker agent creation",
-      body: reason,
-      key: `worker-guard:create-agent:${parentId}`,
-      cooldownMs: 0,
-      priority: 4,
-      tags: ["no_entry"],
-      agentId: parentId,
-    });
-    throw new Error(reason);
+    return openGuard.handleOpenBefore(request, paseo);
   });
 
   server.addHook("workspace.create.before", async ({ request }, { paseo }) => {
@@ -547,9 +456,32 @@ export default function contribute(
   server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
     rememberPaseo(paseo);
     const readOnly = agent.metadata[READ_ONLY_META] === true;
-    const isImplementer = !readOnly && agent.metadata[ROLE_META] === "implementer";
-    if (!readOnly && !isImplementer) return;
-    if (isImplementer && !isShellRequest(request)) return;
+    const isRouter = !readOnly && agent.metadata[ROLE_META] === "router";
+    const isImplementer = !readOnly && !isRouter && agent.metadata[ROLE_META] === "implementer";
+    const rule = readOnly ? "read-only" : isRouter ? "router" : isImplementer ? "implementer" : "passthrough";
+    const toolName = request.kind === "tool" ? request.name : undefined;
+    const command = extractShellCommand(request);
+    const pendingEntry = (pendingRule: string) => ({
+      rule: pendingRule,
+      kind: request.kind,
+      ...(toolName ? { tool: toolName } : {}),
+      ...(command ? { command } : {}),
+    });
+    if (!readOnly && !isRouter && !isImplementer) {
+      permissionTracker.recordPending(request.id, pendingEntry(rule));
+      return;
+    }
+    const followUp = agent.parentAgentId && !disposed
+      ? permissionFollowUps.track(agent.id, request.id, agent.parentAgentId, paseo)
+      : undefined;
+    const delegation = followUp ? recoverForwardedDelegation(agent, optedInAgents, paseo) : null;
+    // Paseo 0.20.0's OpenCode v2 shell requests lack structured command and cwd data.
+    if (isImplementer && (agent.provider === OPENCODE || !isShellRequest(request))) {
+      permissionTracker.recordPending(request.id, pendingEntry("passthrough"));
+      if (followUp && (await delegation)) followUp.schedule();
+      else followUp?.cancel();
+      return;
+    }
     const shellCtx = isShellRequest(request) ? await readWorkspaceShellContext(agent, paseo) : null;
     const workspaceDir = shellCtx?.workspaceDir ?? agent.cwd;
     const response = readOnly
@@ -559,8 +491,21 @@ export default function contribute(
           workspaceId: agent.workspaceId,
           workspaceDir,
         })
-      : implementerPermissionDecision(request, { workspaceDir, repo: await readWorkspaceRepo(workspaceDir) });
-    if (!response) return;
+      : isRouter
+        ? routerPermissionDecision(request, {
+            router: true,
+            workspaceDir,
+            ownedAgentIds: openGuard.routerChildAgents.get(agent.id),
+            ownedWorkspaceIds: openGuard.routerChildWorkspaces.get(agent.id),
+          })
+        : implementerPermissionDecision(request, { workspaceDir, repo: await readWorkspaceRepo(workspaceDir) });
+    if (!response) {
+      permissionTracker.recordPending(request.id, pendingEntry("passthrough"));
+      if (followUp && (await delegation)) followUp.schedule();
+      else followUp?.cancel();
+      return;
+    }
+    let responseFailed = false;
     try {
       await paseo.agents.ref(agent.id).respondToPermission({ requestId: request.id, response });
     } catch (error) {
@@ -568,12 +513,62 @@ export default function contribute(
         "[agent-policy] permission response failed:",
         error instanceof Error ? error.message : String(error),
       );
+      responseFailed = true;
     }
+    permissionTracker.recordDecided(agent, request.id, pendingEntry(rule), responseFailed ? "error" : response.behavior);
+    if (!followUp) return;
+    if (!await delegation) followUp.cancel();
+    else if (responseFailed) await followUp.check();
+    else followUp.schedule();
+  });
+
+  server.addHook("agent.permission.after", async ({ agent, requestId, resolution }) => {
+    permissionFollowUps.cancel(agent.id, requestId);
+    parentReports.cancelPermissions(agent.id, requestId);
+    permissionTracker.resolvePermission(agent, requestId, resolution.behavior);
+  });
+
+  server.addHook("agent.close.after", async ({ agent }) => {
+    permissionFollowUps.cancelAgent(agent.id);
+    parentReports.cancelPermissions(agent.id);
+    const run = agentRuns.get(agent.id);
+    agentRuns.delete(agent.id);
+    const endLabels = labelsFor(agent.id, agent.metadata);
+    agentLabels.delete(agent.id);
+    const openCodeEnd = agent.provider === OPENCODE ? openCodeUsageSnapshot() : undefined;
+    eventLog.write({
+      type: "agent",
+      phase: "end",
+      agentId: agent.id,
+      ...(endLabels ? { labels: endLabels } : {}),
+      provider: agent.provider,
+      durationMs: run ? Math.max(0, clock() - run.startedAt) : 0,
+      turns: run?.turns ?? 0,
+      finalState: run?.finalState ?? "closed",
+      ...(run?.openCodeStart ? { openCodeUsageStart: run.openCodeStart } : {}),
+      ...(openCodeEnd ? { openCodeUsageEnd: openCodeEnd } : {}),
+    });
   });
 
   // The agent ID exists only after creation, so the fallback alert opens the agent from here.
   server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
     rememberPaseo(paseo);
+    const startLabels = labelsFor(agent.id, agent.metadata);
+    if (startLabels) agentLabels.set(agent.id, startLabels);
+    const openCodeStart = agent.provider === OPENCODE ? openCodeUsageSnapshot() : undefined;
+    agentRuns.set(agent.id, {
+      startedAt: clock(),
+      turns: 0,
+      ...(openCodeStart ? { openCodeStart } : {}),
+    });
+    eventLog.write({
+      type: "agent",
+      phase: "start",
+      agentId: agent.id,
+      ...(startLabels ? { labels: startLabels } : {}),
+      provider: agent.provider,
+      ...(openCodeStart ? { openCodeUsage: openCodeStart } : {}),
+    });
     if (!current || disposed) return;
     const from = agent.metadata[META.fallbackFrom];
     if (typeof from !== "string") return;
@@ -590,46 +585,36 @@ export default function contribute(
     );
   });
 
-  server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
-    rememberPaseo(paseo);
-    if (outcome.kind === "canceled" || !current) return;
+  const handleTurnLimit = async (
+    agent: PluginHookAgent,
+    settingsNow: Settings,
+    paseo: PluginHookContext["paseo"],
+    delegationId?: string,
+  ) => {
     const provider = agent.provider;
-    if (provider !== GEMINI && provider !== CLAUDE) return;
-    if (provider === CLAUDE && current.providerMode !== "antigravity-only" && guard.claudeStale(current, nowDate())) {
-      await guard.pollClaude(paseo);
-      announceCaps(current);
-    }
-
-    let text = outcome.kind === "failed" ? outcome.error.message : "";
-    if (!isLimitMessage(provider, text) && turnId) {
-      const page = await paseo.agents
-        .ref(agent.id)
-        .timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true })
-        .catch(() => null);
-      const last = page?.entries.filter((entry) => entry.turnId === turnId).at(-1)?.item;
-      text = last && "text" in last && typeof last.text === "string" ? last.text : "";
-    }
-    if (text.length > MAX_LIMIT_TEXT || !isLimitMessage(provider, text)) return;
+    if (provider !== GEMINI && provider !== CLAUDE && provider !== OPENCODE) return undefined;
 
     const now = nowDate();
     if (provider === CLAUDE) {
       guard.claude = markLimited(guard.claude, now);
+    } else if (provider === OPENCODE) {
+      guard.opencodeGo = markLimited(guard.opencodeGo, now);
     } else {
       guard.gemini = markLimited(guard.gemini, now);
     }
-    announceCaps(current, { provider, agentId: agent.id });
+    announceCaps(settingsNow, { provider, agentId: agent.id });
 
-    const settingsNow = current;
-    if (settingsNow.providerMode !== "auto") return;
-    await handoff
+    if (settingsNow.providerMode !== "auto") return undefined;
+    const handoffResult = await handoff
       .handleLimit({
         agent,
+        delegationId,
         settings: settingsNow,
         paseo,
         refreshTargetUsage: async (targetProvider) => {
           const checkAt = nowDate();
           if (targetProvider === CLAUDE && guard.claudeStale(settingsNow, checkAt)) {
-            await guard.pollClaude(paseo);
+            await pollClaudeLogged(paseo);
             announceCaps(settingsNow);
           } else if (
             targetProvider === GEMINI &&
@@ -646,57 +631,104 @@ export default function contribute(
       })
       .catch((error) => {
         console.warn("[agent-policy] handoff failed:", error instanceof Error ? error.message : String(error));
+        return { status: "failed" } as const;
       });
+    if (handoffResult.status !== "disabled" && handoffResult.status !== "skipped") {
+      const handoffLabels = labelsFor(agent.id, agent.metadata);
+      eventLog.write({
+        type: "handoff",
+        agentId: agent.id,
+        ...(handoffLabels ? { labels: handoffLabels } : {}),
+        action: "handoff",
+        status: handoffResult.status,
+        fromProvider: provider,
+        ...("ticket" in handoffResult && handoffResult.ticket ? { ticket: handoffResult.ticket } : {}),
+        ...("newAgentId" in handoffResult && handoffResult.newAgentId ? { newAgentId: handoffResult.newAgentId } : {}),
+      });
+    }
+    return handoffResult;
+  };
+
+  const inspectTurn = async (
+    agent: PluginHookAgent,
+    turnId: string | null,
+    outcome: PluginTurnOutcome,
+    delegationId: string | undefined,
+    paseo: PluginHookContext["paseo"],
+  ) => {
+    const { provider } = agent;
+    const forward = delegationId !== undefined;
+    const agentModel = agent.metadata[META.model];
+    const isGoAgent = provider === OPENCODE && typeof agentModel === "string" && isOpenCodeGoModel(agentModel);
+    const usesQuotaPolicy = provider === GEMINI || provider === CLAUDE || isGoAgent;
+    const settingsNow = current ?? (forward && usesQuotaPolicy ? await values().catch(() => null) : null);
+    if (!forward && (!usesQuotaPolicy || !settingsNow)) return null;
+    if (
+      settingsNow &&
+      provider === CLAUDE &&
+      settingsNow.providerMode !== "antigravity-only" &&
+      guard.claudeStale(settingsNow, nowDate())
+    ) {
+      await pollClaudeLogged(paseo);
+      announceCaps(settingsNow);
+    }
+
+    let quotaText = outcome.kind === "failed" ? outcome.error.message : "";
+    let reply = "";
+    const needsReply = forward && outcome.kind === "completed";
+    const checkTimelineForLimit = usesQuotaPolicy && !isLimitMessage(provider, quotaText);
+    if (turnId && (needsReply || checkTimelineForLimit)) {
+      const page = await paseo.agents
+        .ref(agent.id)
+        .timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true })
+        .catch(() => null);
+      const items = page?.entries.filter((entry) => entry.turnId === turnId).map((entry) => entry.item);
+      const assistant = items?.findLast((item) => item.type === "assistant_message");
+      reply = assistant?.type === "assistant_message" ? assistant.text : "";
+      const last = forward ? assistant : items?.at(-1);
+      quotaText = last && "text" in last && typeof last.text === "string" ? last.text : "";
+    }
+    const limit = usesQuotaPolicy && quotaText.length <= MAX_LIMIT_TEXT && isLimitMessage(provider, quotaText);
+    const handoffResult = limit && settingsNow ? await handleTurnLimit(agent, settingsNow, paseo, delegationId) : undefined;
+    return { reply, quotaText, limit, handoffResult };
+  };
+
+  server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+    rememberPaseo(paseo);
+    permissionFollowUps.cancelAgent(agent.id);
+    parentReports.cancelPermissions(agent.id);
+    const run = agentRuns.get(agent.id);
+    if (run) {
+      run.turns += 1;
+      run.finalState = outcome.kind;
+    }
+    const delegation = await recoverForwardedDelegation(agent, optedInAgents, paseo);
+    if (!delegation) {
+      if (outcome.kind !== "canceled") await inspectTurn(agent, turnId, outcome, undefined, paseo);
+      return;
+    }
+    if (activeDelegationTurns.has(agent.id) || handoff.hasHandedOff(agent.id)) {
+      return;
+    }
+
+    // Let a replacement report even if it finishes before its create call returns to the source hook.
+    activeDelegationTurns.add(agent.id);
+    try {
+      const messageId = `agent-policy:delegation:${delegation.id}`;
+      if (await parentReports.replay(paseo, messageId)) return;
+      const turn = outcome.kind === "canceled" ? null : await inspectTurn(agent, turnId, outcome, delegation.id, paseo);
+      if (turn?.handoffResult?.status === "handed_off") return;
+      const limit = turn?.limit ? { text: turn.quotaText, handoffStatus: turn.handoffResult?.status } : null;
+      const message = terminalMessage(agent.id, outcome, turn?.reply ?? "", limit);
+      await parentReports.report(paseo, { messageId, parentId: delegation.parentId, agentId: agent.id, message });
+    } finally {
+      activeDelegationTurns.delete(agent.id);
+    }
   });
 
   server.handle(readHandoffOptions, async (_input, { paseo }) => {
     rememberPaseo(paseo);
-    const settingsNow = await values();
-    const [daemonConfig, claudeModelsRes, geminiModelsRes] = await Promise.all([
-      paseo.config.get().catch(() => null),
-      withTimeout(paseo.providers.listModels(CLAUDE), MODEL_LIST_TIMEOUT_MS, "Claude models").catch(() => null),
-      withTimeout(paseo.providers.listModels(GEMINI), MODEL_LIST_TIMEOUT_MS, "Antigravity models").catch(() => null),
-    ]);
-
-    const rawProfiles = daemonConfig?.config.agentProfiles ?? [];
-    const toProfileOption = (profile: (typeof rawProfiles)[number]): HandoffProfileOption => ({
-      id: profile.id,
-      name: profile.name,
-      provider: profile.provider,
-      model: profile.model ?? null,
-      modeId: profile.modeId ?? null,
-      thinkingOptionId: profile.thinkingOptionId ?? null,
-    });
-
-    const claudeModelList: HandoffModelOption[] = [];
-    const seenClaudeModels = new Set<string>();
-    for (const model of claudeModelsRes?.models ?? []) {
-      if (model.isSelectable === false || seenClaudeModels.has(model.id)) continue;
-      seenClaudeModels.add(model.id);
-      claudeModelList.push({ id: model.id, label: model.label || model.id });
-    }
-    if (!seenClaudeModels.has(settingsNow.fallback.claudeModel)) {
-      claudeModelList.push({ id: settingsNow.fallback.claudeModel, label: settingsNow.fallback.claudeModel });
-    }
-
-    const geminiLabelMap = new Map(
-      (geminiModelsRes?.models ?? []).map((entry) => [entry.id, entry.label || entry.id]),
-    );
-    const geminiModelList: HandoffModelOption[] = [...new Set(settingsNow.geminiModels)].map((id) => ({
-      id,
-      label: geminiLabelMap.get(id) ?? id,
-    }));
-
-    return {
-      profiles: {
-        claude: rawProfiles.filter((profile) => profile.provider === CLAUDE).map(toProfileOption),
-        gemini: rawProfiles.filter((profile) => profile.provider === GEMINI).map(toProfileOption),
-      },
-      models: {
-        claude: claudeModelList,
-        gemini: geminiModelList,
-      },
-    };
+    return buildHandoffOptions(await values(), paseo);
   });
 
   server.handle(readStatus, async () => guard.status(await values(), nowDate()));
@@ -706,7 +738,8 @@ export default function contribute(
     const settingsNow = await values();
     await Promise.all([
       settingsNow.providerMode !== "claude-only" ? pollGemini(settingsNow, { manual: true }) : undefined,
-      settingsNow.providerMode !== "antigravity-only" ? guard.pollClaude(paseo) : undefined,
+      settingsNow.providerMode !== "antigravity-only" ? pollClaudeLogged(paseo) : undefined,
+      pollOpenCodeGoLogged(),
     ]);
     announceCaps(settingsNow);
     if (!timer) {
@@ -730,9 +763,12 @@ export default function contribute(
     );
   });
 
-  return () => {
+  return async () => {
     disposed = true;
+    permissionFollowUps.dispose();
+    parentReports.dispose();
     unsubscribe();
     stopTimer();
+    await eventLog.flush();
   };
 }

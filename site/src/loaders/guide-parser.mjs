@@ -1,6 +1,7 @@
 const GUIDE_LINK_REWRITES = [
   [/\]\(workflow\.md(#[^)]*)?\)/g, '](/guides/workflow/$1)'],
   [/\]\(paseo\.md(#[^)]*)?\)/g, '](/guides/paseo/$1)'],
+  [/\]\(agents\.md(#[^)]*)?\)/g, '](/guides/agents/$1)'],
   [/\]\(bash-guard\.md(#[^)]*)?\)/g, '](/guides/bash-guard/$1)'],
   [/\]\(reference\.md(#[^)]*)?\)/g, '](/guides/reference/$1)'],
   [/\]\(\.\.\/INSTALL\.md(#[^)]*)?\)/g, '](/install/$1)'],

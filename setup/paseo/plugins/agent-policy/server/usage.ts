@@ -18,9 +18,11 @@ export function unknownUsage(error: string | null, fetchedAt: string | null = nu
   return {
     fiveHourPct: null,
     weeklyPct: null,
+    monthlyPct: null,
     resetsAt: null,
     fiveHourResetsAt: null,
     weeklyResetsAt: null,
+    monthlyResetsAt: null,
     fetchedAt,
     estimate: true,
     limitUntil: null,
@@ -206,14 +208,73 @@ export function parseClaudeUsage(payload: unknown, fetchedAt: string): Usage {
   return summarize(windows, reported);
 }
 
+function parseGoWindow(
+  entry: unknown,
+): { usedPct: number; resetsAt: string | null; rateLimited: boolean } | null {
+  if (!isRecord(entry) || typeof entry.percent !== "number" || !Number.isFinite(entry.percent)) return null;
+  const clamped = Math.min(100, Math.max(0, entry.percent));
+  const rateLimited = entry.status === "rate-limited";
+  const usedPct = rateLimited ? Math.max(clamped, 100) : clamped;
+  const resetsAt = typeof entry.resetsAt === "string" ? entry.resetsAt : null;
+  return { usedPct, resetsAt, rateLimited };
+}
+
+/**
+ * Parses `GET https://opencode.ai/inference/go/v1/usage` JSON.
+ * Maps `rolling` (5h), `weekly`, and `monthly` into a shared Go `Usage`.
+ */
+export function parseOpenCodeGoUsage(stdout: string, fetchedAt: string): Usage {
+  let data: unknown;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    return unknownUsage("OpenCode Go returned no JSON", fetchedAt);
+  }
+  if (!isRecord(data)) {
+    return unknownUsage("OpenCode Go returned an unexpected format", fetchedAt);
+  }
+  if (isRecord(data.error)) {
+    return unknownUsage("OpenCode Go usage unavailable", fetchedAt);
+  }
+  const usage = isRecord(data.usage) ? data.usage : null;
+  if (!usage) {
+    return unknownUsage("OpenCode Go returned no usage object", fetchedAt);
+  }
+  const rolling = parseGoWindow(usage.rolling);
+  const weekly = parseGoWindow(usage.weekly);
+  const monthly = parseGoWindow(usage.monthly);
+  if (!rolling && !weekly && !monthly) {
+    return unknownUsage("OpenCode Go usage has no rolling, weekly, or monthly window", fetchedAt);
+  }
+  const resetCandidates = [rolling, weekly, monthly]
+    .filter((w): w is NonNullable<typeof w> => w !== null && w.resetsAt !== null)
+    .sort((a, b) => b.usedPct - a.usedPct);
+  return {
+    fiveHourPct: rolling?.usedPct ?? null,
+    weeklyPct: weekly?.usedPct ?? null,
+    monthlyPct: monthly?.usedPct ?? null,
+    resetsAt: resetCandidates[0]?.resetsAt ?? null,
+    fiveHourResetsAt: rolling?.resetsAt ?? null,
+    weeklyResetsAt: weekly?.resetsAt ?? null,
+    monthlyResetsAt: monthly?.resetsAt ?? null,
+    fetchedAt,
+    estimate: false,
+    limitUntil: null,
+    error: null,
+  };
+}
+
 // Text that Claude Code and agy print when an account is out of quota. Short,
 // rate-limit style retries (HTTP 429 with a quick retry) do not match.
 const CLAUDE_LIMIT = /usage limit reached|hit your (?:usage |session |weekly )?limit|(?:5-hour|session|weekly|opus) limit reached|out of extra usage/i;
 const GEMINI_LIMIT = /RESOURCE_EXHAUSTED|quota (?:exceeded|exhausted)|exhausted your (?:capacity|quota)|individual quota/i;
+const OPENCODE_LIMIT =
+  /opencode go[^\n]*(?:quota|allowance|usage limit)|(?:5-hour|weekly|monthly) (?:limit|allowance) (?:reached|exhausted)/i;
 
 export function isLimitMessage(provider: string, text: string): boolean {
   if (provider === "claude") return CLAUDE_LIMIT.test(text);
   if (provider === "antigravity") return GEMINI_LIMIT.test(text);
+  if (provider === "opencode") return OPENCODE_LIMIT.test(text);
   return false;
 }
 
@@ -269,6 +330,116 @@ export function collectSwitchHints(usage: Usage | undefined, switchHintPct: numb
     hints.push({ kind: entry.kind, resetsAt: entry.resetsAt, key, usedPct: entry.usedPct });
   }
   return hints;
+}
+
+export interface PaceAlert {
+  key: string;
+  usedPct: number;
+  expectedPct: number;
+  resetsAt: string;
+}
+
+const WEEK_MS = 7 * 86_400_000;
+
+/**
+ * Returns at most one pace alert per day of the Gemini week when weekly usage
+ * exceeds an even pace through the week by more than `marginPct`. Mutates
+ * `sentKeys` so the same day notifies only once.
+ */
+export function collectPaceAlerts(
+  usage: Usage | undefined,
+  marginPct: number,
+  sentKeys: Set<string>,
+  nowMs: number,
+): PaceAlert[] {
+  if (marginPct <= 0 || !usage || usage.error || usage.weeklyPct === null || !usage.weeklyResetsAt) {
+    return [];
+  }
+  const resetMs = Date.parse(usage.weeklyResetsAt);
+  if (Number.isNaN(resetMs)) return [];
+  const elapsed = Math.min(WEEK_MS, Math.max(0, WEEK_MS - (resetMs - nowMs)));
+  const expectedPct = (elapsed / WEEK_MS) * 100;
+  if (usage.weeklyPct <= expectedPct + marginPct) return [];
+  const key = `pace:${usage.weeklyResetsAt}:${Math.floor(elapsed / 86_400_000)}`;
+  if (sentKeys.has(key)) return [];
+  sentKeys.add(key);
+  return [{ key, usedPct: usage.weeklyPct, expectedPct, resetsAt: usage.weeklyResetsAt }];
+}
+
+export interface MonthlyPaceEvaluation {
+  readonly over: boolean;
+  readonly monthlyPct: number;
+  readonly elapsedPct: number;
+  readonly marginPct: number;
+}
+
+export type MonthlyPaceResult =
+  | { readonly ok: true; readonly evaluation: MonthlyPaceEvaluation }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Evaluates whether monthly usage exceeds the elapsed fraction of the month
+ * by more than `marginPct` percentage points, returning a skip reason when
+ * usage data is missing, errored, or stale.
+ */
+export function assessMonthlyPace(
+  usage: Usage | undefined,
+  marginPct: number,
+  nowMs: number,
+): MonthlyPaceResult {
+  if (!usage) return { ok: false, reason: "missing usage" };
+  if (usage.error) return { ok: false, reason: `usage error: ${usage.error}` };
+  if (typeof usage.monthlyPct !== "number") return { ok: false, reason: "missing monthlyPct" };
+  const monthlyPct = usage.monthlyPct;
+  let startMs: number;
+  let endMs: number;
+  const resetMs = usage.monthlyResetsAt ? Date.parse(usage.monthlyResetsAt) : Number.NaN;
+  if (!Number.isNaN(resetMs)) {
+    if (resetMs <= nowMs) {
+      return { ok: false, reason: "stale reset time" };
+    }
+    const resetDate = new Date(resetMs);
+    const prevMonthLastDay = new Date(Date.UTC(resetDate.getUTCFullYear(), resetDate.getUTCMonth(), 0)).getUTCDate();
+    startMs = Date.UTC(
+      resetDate.getUTCFullYear(),
+      resetDate.getUTCMonth() - 1,
+      Math.min(resetDate.getUTCDate(), prevMonthLastDay),
+      resetDate.getUTCHours(),
+      resetDate.getUTCMinutes(),
+      resetDate.getUTCSeconds(),
+      resetDate.getUTCMilliseconds(),
+    );
+    endMs = resetMs;
+  } else {
+    const nowDate = new Date(nowMs);
+    startMs = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), 1);
+    endMs = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth() + 1, 1);
+  }
+  const spanMs = endMs - startMs;
+  const elapsedPct = spanMs > 0 ? Math.min(100, Math.max(0, ((nowMs - startMs) / spanMs) * 100)) : 0;
+  return {
+    ok: true,
+    evaluation: {
+      over: monthlyPct > elapsedPct + marginPct,
+      monthlyPct,
+      elapsedPct,
+      marginPct,
+    },
+  };
+}
+
+/**
+ * Evaluates whether monthly usage exceeds the elapsed fraction of the month
+ * by more than `marginPct` percentage points. Returns null when usage is missing,
+ * errored, or stale.
+ */
+export function evaluateMonthlyPace(
+  usage: Usage | undefined,
+  marginPct: number,
+  nowMs: number,
+): MonthlyPaceEvaluation | null {
+  const result = assessMonthlyPace(usage, marginPct, nowMs);
+  return result.ok ? result.evaluation : null;
 }
 
 /**

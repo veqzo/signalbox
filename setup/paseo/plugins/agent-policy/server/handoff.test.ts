@@ -515,6 +515,51 @@ test("limit message on agent with prompt 'Implement #42 in veqzo/demo. Check: np
   }
 });
 
+test("hands off a full-access reviewer with its original brief and read-only permissions", async () => {
+  const prompt = "Review #42. Check the diff.";
+  const harness = createHarness({
+    currentModeId: "full-access",
+    timelineEntries: [{ item: { type: "user_message", text: prompt } }],
+    profiles: BASE_PROFILES.map((profile) => profile.id === "reviewer-claude"
+      ? { ...profile, modeId: "auto", systemPrompt: "Read-only review. Do not edit files." }
+      : profile),
+  });
+  const manager = new HandoffManager({ now: () => NOW_MS });
+  const result = await manager.handleLimit({
+    agent: makeAgent({ provider: "antigravity", metadata: { [ROLE_META]: "reviewer" } }),
+    settings: makeSettings(),
+    paseo: harness.paseo,
+    refreshTargetUsage: harness.refreshTargetUsage,
+    notify: harness.notify,
+  });
+
+  assert.equal(result.status, "handed_off");
+  const replacement = harness.calls.workspaceCreates[0]?.options as
+    Parameters<ReturnType<HandoffPaseoPort["workspaces"]["ref"]>["agents"]["create"]>[0] | undefined;
+  assert.equal(replacement?.config.modeId, "auto");
+  assert.match(replacement?.config.systemPrompt ?? "", /^Read-only review\./);
+  assert.ok(replacement?.prompt?.includes(prompt));
+  assert.equal(replacement?.metadata?.[HANDOFF_META.profile], "reviewer-claude");
+});
+
+test("does not hand off a router to an implementer", async () => {
+  const harness = createHarness({
+    timelineEntries: [{ item: { type: "user_message", text: "Route #42." } }],
+  });
+  const manager = new HandoffManager({ now: () => NOW_MS });
+  const result = await manager.handleLimit({
+    agent: makeAgent({ provider: "claude", metadata: { [ROLE_META]: "router" } }),
+    settings: makeSettings(),
+    paseo: harness.paseo,
+    refreshTargetUsage: harness.refreshTargetUsage,
+    notify: harness.notify,
+  });
+
+  assert.equal(result.status, "skipped");
+  assert.equal(harness.calls.workspaceCreates.length, 0);
+  assert.equal(harness.calls.rootCreates.length, 0);
+});
+
 test("hands off antigravity -> claude and claude -> antigravity with expected metadata and alerts", async () => {
   const h1 = createHarness({
     timelineEntries: [{ item: { type: "user_message", text: "Implement #42. Check: npm test" } }],
@@ -1129,7 +1174,7 @@ test("agent.create.before stores role, overwrites caller role, preserves read-on
             title: null,
             background: false,
             labels: { "paseo.parent-agent-id": "orch-1" },
-            metadata: {},
+            metadata: { "agent-policy.role": "explorer", [READ_ONLY_META]: true },
             tools: [],
             env: {},
             mcpServers: {},
@@ -1153,7 +1198,7 @@ test("agent.create.before stores role, overwrites caller role, preserves read-on
             title: null,
             background: false,
             labels: { "paseo.parent-agent-id": "broken-1" },
-            metadata: {},
+            metadata: { "agent-policy.role": "explorer", [READ_ONLY_META]: true },
             tools: [],
             env: {},
             mcpServers: {},
@@ -1224,6 +1269,9 @@ test("agent.permission.before answers all read-only agent requests using workspa
     const fakePaseo = {
       agents: {
         ref: (agentId: string) => ({
+          async refresh() {
+            return null;
+          },
           async respondToPermission(opts: { requestId: string; response: Record<string, unknown> }) {
             responses.push({ agentId, ...opts });
           },

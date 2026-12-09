@@ -80,6 +80,10 @@ else
   node "$dir/scripts/agents/sync-agents.js" --only agy --dry-run
   node "$dir/scripts/agents/sync-agents.js" --only agy
 fi
+if [[ "$preset" == "both" ]]; then
+  echo "OpenCode rules and agents:"
+  node "$dir/scripts/agents/sync-agents.js" --only opencode
+fi
 
 echo
 echo "Paseo config preview (preset $preset, no file is written):"
@@ -89,6 +93,6 @@ cat <<'EOF'
 
 Next steps (see docker/paseo-vps/README.md):
   1. Write the Paseo config while the daemon is stopped.
-  2. Sign in to the CLIs enabled by your preset (Claude Code and/or agy).
+  2. Sign in to the CLIs enabled by your preset (Claude Code, agy and/or OpenCode).
   3. Pair your devices with: paseo daemon pair
 EOF

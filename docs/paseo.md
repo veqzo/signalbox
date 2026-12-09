@@ -1,4 +1,4 @@
-# Paseo with Claude Code and the Antigravity CLI
+# Paseo with Claude Code, OpenCode, and the Antigravity CLI
 
 > [!NOTE]
 > Part of [signalbox](../README.md). This page sets up the hosts and agents. The workflow that runs on them is in [workflow.md](workflow.md).
@@ -11,8 +11,8 @@ flowchart TD
     accDescr: The clients connect to the Windows PC and VPS through the encrypted relay. Each host runs workers in separate worktrees. Workers use the GitHub CLI to access issues and branches.
     C["Paseo clients<br/>Mac · iPhone · iPad"] -->|"encrypted relay"| PC["Windows PC host"]
     C -->|"encrypted relay"| VPS["VPS host<br/>Docker, Dokploy"]
-    PC --> A1["Claude Code + agy<br/>one worktree per agent"]
-    VPS --> A2["Claude Code + agy<br/>one worktree per agent"]
+    PC --> A1["Claude Code · OpenCode · agy<br/>one worktree per worker"]
+    VPS --> A2["Claude Code · OpenCode · agy<br/>one worktree per worker"]
     A1 -->|"gh, each push approved"| GH[("GitHub Issues<br/>and branches")]
     A2 -->|"gh, each push approved"| GH
 ```
@@ -35,9 +35,9 @@ A preset fits the config to the providers you have. It sits between the base con
 
 | Preset | Profiles | Fallback at a cap | VPS image |
 | --- | --- | --- | --- |
-| `both` (default) | Claude and agy, as in the table below | On: new agents move to the other provider | Claude Code and agy |
-| `claude-only` | Every profile on Claude: Opus for planning and hard work, Sonnet for normal work and reviews, Haiku for small work and search | Off: an agent at the cap waits | `INSTALL_AGY=false` |
-| `agy-only` | Every profile on agy (Gemini) | Off | `INSTALL_CLAUDE=false` |
+| `both` (default) | Claude, agy, and OpenCode Go | Claude and agy switch at their caps. OpenCode has its own cap. | Claude Code, agy, and OpenCode |
+| `claude-only` | Every profile on Claude | Off | `INSTALL_AGY=false`, `INSTALL_OPENCODE=false` |
+| `agy-only` | Every profile on agy | Off | `INSTALL_CLAUDE=false`, `INSTALL_OPENCODE=false` |
 
 Pick it with `--preset` or `PASEO_CONFIG_PRESET`:
 
@@ -50,6 +50,7 @@ A one-provider preset keeps the agent-policy caps and also writes the agent-poli
 ## Accounts and cost
 
 - **Claude:** sign in on every host with the same Claude subscription. All hosts share its usage limit. Leave extra usage off if you do not want extra cost. Do not use an API key.
+- **OpenCode Go:** subscribe and connect OpenCode on each host that runs Go profiles. Use a separate `OPENCODE_GO_API_KEY` in the daemon environment for Agent Policy usage checks. [OpenCode Go setup](https://opencode.ai/docs/console/go/)
 - **Antigravity:** each host uses **one** Google account, signed in through the official Antigravity CLI (`agy`). Leave paid credits and pay-as-you-go off. Agents use Gemini models only, because the Claude and GPT models inside agy have a separate, small quota. agent-policy alerts when that quota goes up.
 - **Account switch:** always manual, with `/logout` and `/login` inside agy. agent-policy sends a hint at 85 % use, but it never switches accounts.
 - **Not Gemini CLI.** This setup uses `agy` (`~/.gemini/config/`, `~/.gemini/antigravity-cli/`), never `gemini` (`~/.gemini/settings.json`, `GEMINI.md`).
@@ -61,33 +62,41 @@ A one-provider preset keeps the agent-policy caps and also writes the agent-poli
 
 Paseo profiles are saved agent settings. `create_agent` has no profile parameter, so the orchestrator copies the fields of a profile from `list_profiles`.
 
-| Profile | Provider and model | Mode | Role |
+| Profile | Model (thinking) | Mode | Role |
 | --- | --- | --- | --- |
-| `planner` | Claude Opus, high thinking | plan | Plans in a Paseo session |
-| `orchestrator` | agy, Gemini Pro orchestrator | default | Runs the workflow when Claude is at its cap |
-| `explorer` | agy, Gemini, low thinking | auto, read-only | Broad search, research, reading other repos |
-| `implementer-fast` | agy, Gemini, low thinking | auto | Worker: one or two files with a clear test |
-| `implementer` | agy, Gemini, medium thinking | auto | Worker: a normal ticket |
-| `implementer-hard` | agy, Gemini Pro orchestrator | auto | Worker: multi-step tickets, refactors, hard bugs. Also the second opinion for `/paseo-advisor` |
-| `implementer-claude` | Claude Sonnet | accept edits | Worker when agy is at its cap |
-| `reviewer` | agy, Gemini | auto, read-only | First review of a diff |
-| `reviewer-claude` | Claude Sonnet | auto, read-only | Review of security, data and release diffs |
+| `planner` | Claude Opus 5.5 (medium) | `plan` | Plan changes and write briefs |
+| `orchestrator` | Claude Sonnet 5.5 (medium) | `default` | Run the workflow and launch workers |
+| `router` | Claude Opus 5.5 (medium) | `default` | Assess tickets and set route labels |
+| `explorer`, `explorer-opencode` | OpenCode Go, DeepSeek V4.1 Flash (low) | `explorer-opencode` | Read-only exploration and large research |
+| `implementer-fast` | OpenCode Go, DeepSeek V4.1 Flash (low) | `implementer-fast` | Build small, trusted tickets |
+| `implementer-standard` | OpenCode Go, DeepSeek V4.1 Flash (high) | `implementer-fast` | Build bounded, trusted tickets |
+| `implementer` | agy, Gemini Hydrogen (medium) | `full-access` | Build complex or unlabeled tickets |
+| `implementer-hard` | agy, Gemini Neon (medium) | `full-access` | Escalate after a documented Hydrogen blocker |
+| `implementer-claude` | Claude Sonnet 5.5 (medium) | `acceptEdits` | Manual fallback when agy reaches its cap |
+| `reviewer` | agy, Gemini Hydrogen (medium) | `full-access` | Standard diff review with read-only role |
+| `reviewer-claude` | Claude Opus 5.5 (medium) | `auto` | Review security, data, and release changes |
 
 Every `implementer*` profile starts with the same system prompt: *"You are a worker. Implement the ticket in the brief. Start no other agents."* Read-only profiles start with `Read-only review.`, which agent-policy uses to detect them. Each read-only agent runs in its own Paseo worktree from the branch it reads, and the orchestrator archives that workspace after it reads the result. Exact model ids are in [`config.base.jsonc`](../setup/paseo/config.base.jsonc). Check them after CLI updates in **Settings → Providers**.
 
-## Provider availability
+The agy reviewer has a read-only instruction and runs with full shell access. Permission enforcement applies when the provider issues a permission request. The Claude reviewer has permission checks in `auto` mode, and the OpenCode explorer has its own restricted mode.
 
-The workflow uses two roles, not two providers. All state lives in tickets and branches, so work moves between providers at any time.
+## OpenCode Go
 
-| | Both providers | agy only (Claude at its cap) | Claude only (agy at its cap) |
-| --- | --- | --- | --- |
-| Orchestrator | Claude Opus, main session | Paseo `orchestrator` profile | Claude Opus, main session |
-| Workers | agy `implementer*` | agy `implementer*` | agent-policy swaps: implementer → Sonnet, explorer → Haiku |
-| Reviewer | `reviewer` | `reviewer` | `reviewer-claude` |
+OpenCode Go runs the explorer and both bounded implementation profiles. Agent Policy selects GLM-5.3-Flash if Paseo reports DeepSeek V4.1 Flash unavailable. The two models share the Go allowance. New Go launches wait when the allowance reaches its cap.
 
-This table is for the preset `both`. With a one-provider preset there is nothing to switch to, so agents wait for the cap to reset.
+Run the sync from your config source to generate the OpenCode instructions and modes. Use `--dry-run` to preview the paths before you apply it.
 
-I pick the orchestrator side by hand: I open the side that has quota. agent-policy's ntfy message tells me when Claude reaches its limit. For each **new** agent, agent-policy picks the provider.
+```sh
+node ~/.claude/scripts/agents/sync-agents.js --only opencode
+```
+
+The sync writes `AGENTS.md` and the mode files under `~/.config/opencode/`. Sign in with `opencode auth login`, choose OpenCode Go, then check the provider and model in **Settings → Providers** in Paseo. Enable Agent Policy on the host. A missing usage key or a failed usage check gives an unknown reading. A provider limit message can still mark Go as capped.
+
+The explorer permits ordinary file reads, listings, and selected read-only Git commands. The generated mode denies edits, delegation, and access through protected file tools. Both implementation profiles share an open shell with the OS user's access. Direct push and PR commands ask for approval. Use them only for trusted tickets in an isolated worktree on a host with limited credentials.
+
+Paseo uses OpenCode Go first for workspace titles, branch names, commit messages, and PR drafts in `both`, followed by Hydrogen and Claude Haiku. Commit messages and PR drafts can send diff content to the selected provider.
+
+See [Ticket routing](agents.md#ticket-routing) for the labels, eligibility rules, and handoffs.
 
 ## agent-policy
 
@@ -95,12 +104,13 @@ I pick the orchestrator side by hand: I open the side that has quota. agent-poli
 
 | Feature | What it does |
 | --- | --- |
-| Caps | Default 90 % (5 hours and week) for Antigravity, 85 % / 80 % for Claude. Measures the **used** share. A missing value counts as unknown and never triggers a cap. |
-| Role fallback | At the cap, the agent starts on the other provider with a model per role: orchestrator → Opus, implementer → Sonnet, explorer → Haiku, reviewer → the `reviewer-claude` profile. Both at the cap: the agent is blocked. A fallback never raises autonomy. |
+| Caps | Antigravity 90 % for 5 hours and week. Claude 70 % for 5 hours and 80 % for week. OpenCode Go 90 % for 5 hours and week, 95 % for month. These measure usage. |
+| Role fallback | Claude and Antigravity can switch at their caps in `both`. The plugin chooses the fallback model from the role. Single-provider presets wait for the reset. |
 | Model allowlist | agy agents may use only the Gemini models in `geminiModels`. Others are rewritten to the fallback model. |
 | Worker guard | Blocks `implementer*`, `explorer` and `reviewer*` agents from starting agents or creating workspaces. |
 | Read-only approvals | For read-only profiles, approves read, list and search calls, read-only shell commands (checked by a strict grammar) and the `check` script at once. It denies every other request at once with a hint, so no request waits for me. |
-| Ticket handoff | Optional. When an agent hits a usage limit in the middle of a turn and names a ticket, a replacement starts on the other provider in the same worktree with `Continue #<n>`. Once per ticket. |
+| Ticket handoff | Optional. A supported worker that hits a usage limit can get one replacement in the same worktree for its ticket. |
+| Routing guard | Enforces the ticket route and logs routing decisions. Limits the router to exploration, inspection, and routing writes on the current repo. |
 | Alerts | Cap, fallback, guard and quota messages go to ntfy (`NTFY_URL`, optional `NTFY_TOKEN`). |
 
 Known gap: Paseo has no plugin hook for `respond_to_permission`. So a worker answering a permission prompt is blocked by its profile prompt only.
@@ -109,7 +119,7 @@ Known gap: Paseo has no plugin hook for `respond_to_permission`. So a worker ans
 
 Tested with Paseo 0.18.2, Claude Code 2.1.331 and agy 1.5.22.
 
-1. Install Paseo Desktop, Git for Windows, `gh`, Node.js, Claude Code and agy. Check with `Get-Command claude, agy, gh, node`. Restart Paseo after a change to `PATH`.
+1. Install Paseo Desktop, Git for Windows, `gh`, Node.js, and the CLIs for your preset. The default uses Claude Code, agy, and OpenCode. Check them with `Get-Command claude, agy, opencode, gh, node`. Restart Paseo after a change to `PATH`.
 2. Run `gh auth login` and `gh auth setup-git`. Keep `~/.claude` on `master` (`git -C "$HOME/.claude" branch --show-current`). The apply script pulls only on that branch. `CLAUDE_CONFIG_BRANCH` selects another one.
 3. Sign in to Claude Code with `claude` and `/login`. Sign in to agy in a new PowerShell window, then close it:
 
@@ -135,19 +145,19 @@ Tested with Paseo 0.18.2, Claude Code 2.1.331 and agy 1.5.22.
    [Environment]::SetEnvironmentVariable('AGY_COMMAND', (Get-Command agy).Source, 'User')
    ```
 
-6. In **Settings → Plugins**, allow plugin execution and enable **agent-policy**. Check that **Usage** shows values for both providers.
+6. In **Settings → Plugins**, allow plugin execution and enable **agent-policy**. For the default preset, connect OpenCode Go and supply the daemon usage key. Check that **Usage** shows values for the active providers. [OpenCode Go](#opencode-go)
 7. Create a pairing link in **Settings → Host → Devices → Relay**. See [Paseo: connectivity](https://paseo.sh/docs/connectivity) and [security](https://paseo.sh/docs/security).
 
 On a Mac, `bash ~/.claude/scripts/setup/macbook.sh preview` and `... apply` do the same with `--host macbook`.
 
 ## VPS as a host
 
-The VPS host is a Docker container that I deploy with Dokploy. It has no domain, no published port and no Docker socket. It only connects out to the relay and to GitHub. The image pins Paseo 0.18.2, Claude Code, agy 1.5.23, `uv`, a JDK and RTK, and checks each download against a pinned checksum.
+The VPS host is a Docker container that I deploy with Dokploy. It has no domain, published port, or Docker socket. The image pins Paseo, Claude Code, agy, OpenCode, `uv`, a JDK, and RTK. [Dockerfile](../setup/docker/paseo-vps/Dockerfile)
 
 1. Create two fine-grained GitHub tokens with **Only select repositories** and keep them in your secret manager:
    - `GH_TOKEN`: **Contents** and **Pull requests** read and write for your project repos. Add **Issues** read and write, because workers comment on tickets. Do not include the config repo.
    - `CLAUDE_CONFIG_READ_TOKEN`: **Contents** read only for `<owner>/<config-repo>`. The container pulls settings, hooks and skills with it and can never push them.
-2. Create a Compose service in Dokploy from your config repo, branch `master`, path `docker/paseo-vps/compose.yaml`. Fill the variables from [`.env.example`](../setup/docker/paseo-vps/.env.example). For a one-provider preset, set `PASEO_CONFIG_PRESET` and match the build flags (`claude-only`: `INSTALL_AGY=false`; `agy-only`: `INSTALL_CLAUDE=false`); compose passes `PASEO_CONFIG_PRESET` into the container and the build flags to the image build. Set no domain and no port. Make sure agent branches cannot trigger production deploys.
+2. Create a Compose service in Dokploy from your config repo, branch `master`, path `docker/paseo-vps/compose.yaml`. Use the variables in [`.env.example`](../setup/docker/paseo-vps/.env.example). Set `INSTALL_OPENCODE=false` for either single-provider preset. Also set `INSTALL_AGY=false` for `claude-only` or `INSTALL_CLAUDE=false` for `agy-only`. Leave the domain and port empty. Make sure agent branches cannot trigger production deploys.
 3. Deploy and wait for **healthy** (`docker inspect -f '{{.State.Health.Status}}' paseo`). Run the bootstrap once. It sets up `gh` for git, clones `~/.claude` with the read token and installs the agy rules, hooks and skills:
 
    ```sh
@@ -160,7 +170,7 @@ The VPS host is a Docker container that I deploy with Dokploy. It has no domain,
    bash /etc/dokploy/compose/<app>/code/docker/paseo-vps/apply.sh
    ```
 
-   It pulls `~/.claude` in the container, runs the agy sync, and reads `PASEO_CONFIG_PRESET` from the container (default `both`) for the config check and write. If the Paseo config is stale, it shows the changed keys and asks. Then it stops the container, writes the file from a one-off container without network, and starts it again. Always run the copy from the Dokploy checkout, never the one in the container volume, because agents can change the volume.
+   It pulls `~/.claude` in the container, syncs the enabled agent files, and uses `PASEO_CONFIG_PRESET` for the config check and write. If the config is stale, it shows the changed keys and asks. Then it stops the container, writes the file from a one-off container without network, and starts it again. Run the copy from the Dokploy checkout because agents can change the container volume.
 
 5. Sign in to the CLIs that the image has. Claude Code: `docker exec -it --user paseo paseo claude` and `/login`. Sign in to agy with the Google account of this host:
 
@@ -169,6 +179,8 @@ The VPS host is a Docker container that I deploy with Dokploy. It has no domain,
    ```
 
    If agy shows no sign-in URL, add `-e SSH_CONNECTION=paseo` to this one command. Check: `docker exec --user paseo paseo agy usage --json` shows usage values.
+
+   For OpenCode Go, run `docker exec -it --user paseo paseo opencode auth login`. Supply the separate usage key through the service environment.
 
 6. Create the pairing link with `docker exec -it --user paseo paseo paseo daemon pair`. Allow plugins as on Windows.
 7. Clone projects as user `paseo`, for example `docker exec -it --user paseo paseo gh repo clone <owner>/<project> /workspace/<project>`, and add `/workspace/<project>` in Paseo.
@@ -219,7 +231,7 @@ The `ask` rules in [`settings.json`](../setup/settings.json) make these dialogs 
 
 ## One source for every agent
 
-`~/.claude` is the only place I edit. [`sync-agents.js`](../setup/scripts/agents/sync-agents.js) writes `CLAUDE.md`, rules, skills, hooks and agents into the formats agy and Codex expect, and the apply scripts run it on every host.
+`~/.claude` is the source. [`sync-agents.js`](../setup/scripts/agents/sync-agents.js) writes the agy and Codex files and generates the OpenCode instructions and modes. The apply scripts run it on the hosts.
 
 - Rules become native agy rules: `always_on` without `paths:`, `model_decision` with `paths:`.
 - `<!-- claude-only -->` blocks stay out of agy. `<!-- orchestrator -->` blocks go to agy, so the `orchestrator` profile can run the workflow.

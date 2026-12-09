@@ -26,6 +26,10 @@ Read the project's domain glossary (`GLOSSARY.md`) and any ADRs in the area you'
 
 Then spawn a sub-agent with a fresh context window to walk the codebase. Don't follow rigid heuristics; explore organically and note where you experience friction:
 
+<!-- orchestrator -->
+**With Paseo:** when the Paseo tools are available, run the codebase walk on a Paseo agent with the `explorer` profile settings (read-only, OpenCode Go in presets that enable it) instead of reading the repo yourself. Give it one self-contained question and ask for `file:line` references. Wait for its finish notification and do not poll it. Without Paseo, do it as written above.
+<!-- /orchestrator -->
+
 - Where does understanding one concept require bouncing between many small modules?
 - Where are modules **shallow**, with an interface nearly as complex as the implementation?
 - Where have pure functions been extracted just for testability, but the real bugs hide in how they're called (no **locality**)?
