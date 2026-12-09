@@ -26,11 +26,15 @@ When the Paseo tools are available, use them instead of subagents. The steps bel
 | Upstream role | With Paseo |
 |---|---|
 | exploration subagent | `create_agent` with the `explorer` profile settings (read-only) |
-| implementer subagent | `create_workspace` (`isolation: worktree`, `mode: branch-off`, base: the integration branch), then `create_agent` in it with the `implementer-fast`, `implementer` or `implementer-hard` profile settings |
+| implementer subagent | `create_workspace` (`isolation: worktree`, `mode: branch-off`, base: the integration branch), then `create_agent` in it with the profile mapped from the ticket's `route:*` label via `docs/agents.md#ticket-routing` |
 | merger subagent | none: you merge yourself |
 | `code-review` | call the Skill tool with `review` |
 
 - Run at most 3 implementer agents at the same time.
+- **Routing by label:** Read the ticket's `route:*` label with `gh issue view <n> --json labels --jq '.labels[].name'` when work starts, and map it using `docs/agents.md#ticket-routing` (do not copy the table or make routing judgments). Pass `routing.label` (the `route:*` label, or `none` if missing) and `routing.ticket` (the ticket number) in `labels` on every `create_agent` call. A ticket without a `route:*` label goes to `implementer` with reason `no-label`. Never change a `route:*` label except through the escalation chain; ask the user when the spec or ticket is unclear.
+- **Escalation:** On a failure without a usage limit (check fails, reviewer rejects, or worker gives up), go one tier up at once, one attempt per tier (`fast` -> `standard` -> `implementer`). The new worker continues in the same worktree with the failure evidence. `implementer-hard` stays behind the existing blocker rule.
+- **Outcome comment:** When the ticket ends, post one `routing-outcome:` comment on the ticket (`gh issue comment <n> --body "..."`) with `label`, `profile`, `model`, `result`, `first-try-check`, `review-rounds`, `findings`, `attempts`, `path`, and `reasons`, for example: `routing-outcome: label=route:standard profile=implementer-standard model=opencode-go/deepseek-v4.1-flash result=merged first-try-check=yes review-rounds=1 findings=0/1/2 attempts=2 path=fast>standard reasons=escalated`.
+- **Follow-up bugs:** Add the `regression` label and include `Regression of #n` in the issue body.
 - The brief gives the ticket number and context pointers. It tells the agent to build that ticket with the Skill tool `tdd`, as the upstream steps say. Do not tell it to call `implement`: that skill is user-only. It names the check: the `check` script in `paseo.json`. If dependencies are missing, the agent runs the `paseo.json` setup first.
 - After you start an agent, wait for its finish notification. Do not poll its status.
 - When an agent finishes, read its `STATUS:` block. Re-run the check in its worktree and read its diff. Then merge its branch into the integration branch locally. Fix small conflicts yourself. Start a new agent for large ones.

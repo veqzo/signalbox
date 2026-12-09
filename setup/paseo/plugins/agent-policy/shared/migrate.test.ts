@@ -128,3 +128,11 @@ test("old settings without providerMode load as auto", () => {
   const parsedEmpty = guardSettings.schema.parse({});
   assert.equal(parsedEmpty.providerMode, "auto");
 });
+
+test("migrated v3 settings receive default opencodePaceMarginPct of 10", () => {
+  assert.equal(guardSettings.version, 4);
+  const v3 = { pollSeconds: 300, paceMarginPct: 15 };
+  const migrated = migrateSettings(v3, 3);
+  const parsed = guardSettings.schema.parse(migrated);
+  assert.equal(parsed.opencodePaceMarginPct, 10);
+});

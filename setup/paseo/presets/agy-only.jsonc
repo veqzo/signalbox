@@ -7,8 +7,21 @@
       {
         "id": "planner",
         "provider": "antigravity",
-        "model": "gemini-pro-orchestrator-neon",
-        "thinkingOptionId": null
+        "model": "gemini-4-hydrogen"
+      },
+      {
+        "id": "implementer-fast",
+        "provider": "antigravity",
+        "model": "gemini-4-hydrogen",
+        "modeId": "auto",
+        "thinkingOptionId": "medium"
+      },
+      {
+        "id": "implementer-standard",
+        "provider": "antigravity",
+        "model": "gemini-4-hydrogen",
+        "modeId": "auto",
+        "thinkingOptionId": "medium"
       },
       {
         "id": "implementer-claude",
@@ -17,16 +30,41 @@
         "modeId": "auto"
       },
       {
+        "id": "orchestrator",
+        "provider": "antigravity",
+        "model": "gemini-4-hydrogen"
+      },
+      {
+        "id": "router",
+        "provider": "antigravity",
+        "model": "gemini-4-hydrogen"
+      },
+      {
+        "id": "explorer",
+        "provider": "antigravity",
+        "model": "gemini-4-hydrogen",
+        "modeId": "auto",
+        "thinkingOptionId": "medium"
+      },
+      {
+        "id": "explorer-opencode",
+        "provider": "antigravity",
+        "model": "gemini-4-hydrogen",
+        "modeId": "auto",
+        "thinkingOptionId": "medium"
+      },
+      {
         "id": "reviewer-claude",
         "provider": "antigravity",
-        "model": "gemini-4-neon"
+        "model": "gemini-4-hydrogen"
       }
     ]
   },
 
   "agents": {
     "providers": {
-      "claude": { "enabled": false }
+      "claude": { "enabled": false },
+      "opencode": { "enabled": false }
     },
     "metadataGeneration": {
       "providers": [

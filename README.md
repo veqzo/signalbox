@@ -1,7 +1,7 @@
 <div align="center">
   <h1>signalbox</h1>
   <!-- Keep the tagline the same as site/src/lib/tagline.mjs. site/tests/tagline.test.mjs checks it. -->
-  <p><strong>Run Claude Code and agy as one team.</strong><br>Specs and tickets in GitHub Issues, parallel workers in Paseo, guards in every agent.</p>
+  <p><strong>Run Claude Code, OpenCode, and agy as one team.</strong><br>Specs and tickets in GitHub Issues, parallel workers in Paseo, guards in every agent.</p>
   <p>
     <a href="https://docs.veqzo.dev"><strong>Docs site: docs.veqzo.dev</strong></a>
   </p>
@@ -14,7 +14,7 @@
   <img src="docs/assets/track-panel.svg" alt="Track panel: a spec splits into ticket tracks with signals and workers on Claude or agy, the tracks join at review, and the line ends at ship" width="100%">
 </p>
 
-The flow is Shape → Plan → Build → Review and ship. The main session writes the spec and the tickets. Paseo workers on Claude or agy build one ticket each in their own git worktree. The main session reviews and merges. The [Docs site](https://docs.veqzo.dev) explains every skill, the workflow, the Paseo setup and the guards.
+The flow is Shape → Plan → Build → Review and ship. The main session writes the spec and tickets. Paseo starts each worker in its own git worktree. OpenCode Go handles broad exploration and small, trusted edits. The main session reviews and merges the work. [Agent profiles and routing](docs/paseo.md#profiles)
 
 ## Install
 

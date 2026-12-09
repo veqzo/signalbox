@@ -21,6 +21,7 @@ sync_agents() {
   if [ -f "$script" ]; then
     if [ "${CLAUDE_CONFIG_PULL_ONLY:-}" = "true" ]; then
       node "$script" --only agy >>"$LOG" 2>&1 || log "agent sync failed"
+      node "$script" --only opencode >>"$LOG" 2>&1 || log "OpenCode sync failed"
     else
       node "$script" >>"$LOG" 2>&1 || log "agent sync failed"
     fi

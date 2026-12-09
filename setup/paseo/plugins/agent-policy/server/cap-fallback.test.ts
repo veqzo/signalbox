@@ -223,7 +223,7 @@ test("Antigravity at exact 5h cap (90%) delegates each role to its Claude fallba
     const implementer = await harness.create("implementer");
     assert.equal(implementer.config.provider, "claude");
     assert.equal(implementer.config.model, "claude-sonnet-5-5");
-    assert.equal(implementer.config.modeId, "auto");
+    assert.equal(implementer.config.modeId, "acceptEdits");
     assert.equal(implementer.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined);
     assert.equal(implementer.metadata["agent-policy.fallbackFrom"], "antigravity");
     assert.match(String(implementer.metadata["agent-policy.reason"] ?? ""), /5h window at 90% \(cap 90%\)/);
@@ -231,15 +231,21 @@ test("Antigravity at exact 5h cap (90%) delegates each role to its Claude fallba
     assert.equal(implementer.metadata["agent-policy.role"], "implementer");
 
     const explorer = await harness.create("explorer");
-    assert.equal(explorer.config.provider, "claude");
-    assert.equal(explorer.config.model, "claude-haiku-5-5");
-    assert.equal(explorer.config.modeId, "auto");
-    assert.equal(explorer.metadata["agent-policy.fallbackFrom"], "antigravity");
+    assert.equal(explorer.config.provider, "opencode");
+    assert.equal(explorer.config.model, "opencode-go/deepseek-v4.1-flash");
+    assert.equal(explorer.config.modeId, "explorer-opencode");
+    assert.equal(explorer.metadata["agent-policy.readOnly"], true);
     assert.equal(explorer.metadata["agent-policy.role"], "explorer");
+
+    const orchestrator = await harness.create("orchestrator");
+    assert.equal(orchestrator.config.provider, "claude");
+    assert.equal(orchestrator.config.model, "claude-sonnet-5-5");
+    assert.equal(orchestrator.metadata["agent-policy.fallbackFrom"], undefined);
+    assert.equal(orchestrator.metadata["agent-policy.role"], "orchestrator");
 
     const reviewer = await harness.create("reviewer");
     assert.equal(reviewer.config.provider, "claude");
-    assert.equal(reviewer.config.model, "claude-sonnet-5-5");
+    assert.equal(reviewer.config.model, "claude-opus-5-5");
     assert.equal(reviewer.config.modeId, "auto");
     assert.equal(reviewer.config.thinkingOptionId, "medium");
     assert.equal(typeof reviewer.config.systemPrompt, "string");
@@ -267,10 +273,10 @@ test("Antigravity at exact weekly cap (90%) delegates to Claude", async () => {
   }
 });
 
-test("Claude at exact 5h cap (85%) delegates to Antigravity", async () => {
+test("Claude at exact 5h cap (70%) delegates to Antigravity", async () => {
   const harness = await setupCreateBefore({
     geminiRemaining: { fiveHour: 0.8, weekly: 0.8 },
-    claudeUsed: { fiveHourPct: 85, weeklyPct: 20 },
+    claudeUsed: { fiveHourPct: 70, weeklyPct: 20 },
   });
   try {
     const implementer = await harness.create("implementer-claude");
@@ -279,8 +285,18 @@ test("Claude at exact 5h cap (85%) delegates to Antigravity", async () => {
     assert.equal(implementer.config.modeId, "accept-edits");
     assert.equal(implementer.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
     assert.equal(implementer.metadata["agent-policy.fallbackFrom"], "claude");
-    assert.match(String(implementer.metadata["agent-policy.reason"] ?? ""), /5h window at 85% \(cap 85%\)/);
+    assert.match(String(implementer.metadata["agent-policy.reason"] ?? ""), /5h window at 70% \(cap 70%\)/);
     assert.equal(implementer.metadata["agent-policy.model"], "gemini-4-hydrogen");
+
+    const orchestrator = await harness.create("orchestrator");
+    assert.equal(orchestrator.config.provider, "antigravity");
+    assert.equal(orchestrator.config.model, "gemini-4-hydrogen");
+    assert.equal(orchestrator.config.modeId, "default");
+    assert.equal(orchestrator.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
+    assert.equal(orchestrator.metadata["agent-policy.fallbackFrom"], "claude");
+    assert.match(String(orchestrator.metadata["agent-policy.reason"] ?? ""), /5h window at 70% \(cap 70%\)/);
+    assert.equal(orchestrator.metadata["agent-policy.model"], "gemini-4-hydrogen");
+    assert.equal(orchestrator.metadata["agent-policy.role"], "orchestrator");
   } finally {
     harness.cleanup();
   }
@@ -307,7 +323,7 @@ test("Claude at exact weekly cap (80%) delegates to Antigravity", async () => {
 test("Usage just below cap keeps the requested provider without fallback", async () => {
   const harness = await setupCreateBefore({
     geminiRemaining: { fiveHour: 0.11, weekly: 0.11 },
-    claudeUsed: { fiveHourPct: 84, weeklyPct: 79 },
+    claudeUsed: { fiveHourPct: 69, weeklyPct: 79 },
   });
   try {
     const agy = await harness.create("implementer");
@@ -325,7 +341,7 @@ test("Usage just below cap keeps the requested provider without fallback", async
   }
 });
 
-test("auto-mode reviewer falling back to implementer-claude keeps a read-only mode and flag", async () => {
+test("full-access reviewer falling back to implementer-claude keeps a read-only mode and flag", async () => {
   const harness = await setupCreateBefore({
     geminiRemaining: { fiveHour: 0.1, weekly: 0.8 },
     claudeUsed: { fiveHourPct: 20, weeklyPct: 20 },

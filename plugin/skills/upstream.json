@@ -8,11 +8,11 @@
     { "name": "diagnosing-bugs", "path": "skills/engineering/diagnosing-bugs" },
     { "name": "domain-modeling", "path": "skills/engineering/domain-modeling" },
     { "name": "grill-with-docs", "path": "skills/engineering/grill-with-docs" },
-    { "name": "grilling", "path": "skills/productivity/grilling" },
+    { "name": "grilling", "path": "skills/productivity/grilling", "patch": "_patches/grilling.patch" },
     { "name": "handoff", "path": "skills/productivity/handoff" },
     { "name": "implement", "path": "skills/engineering/implement", "patch": "_patches/implement.patch" },
     { "name": "implement-spec", "path": "skills/engineering/implement-spec", "patch": "_patches/implement-spec.patch" },
-    { "name": "improve-codebase-architecture", "path": "skills/engineering/improve-codebase-architecture" },
+    { "name": "improve-codebase-architecture", "path": "skills/engineering/improve-codebase-architecture", "patch": "_patches/improve-codebase-architecture.patch" },
     { "name": "pr", "path": "skills/engineering/pr" },
     { "name": "prototype", "path": "skills/engineering/prototype" },
     { "name": "research", "path": "skills/engineering/research" },
@@ -20,9 +20,10 @@
     { "name": "review", "path": "skills/engineering/code-review", "patch": "_patches/review.patch" },
     { "name": "setup-matt-pocock-skills", "path": "skills/engineering/setup-matt-pocock-skills", "patch": "_patches/setup-matt-pocock-skills.patch" },
     { "name": "tdd", "path": "skills/engineering/tdd" },
-    { "name": "to-spec", "path": "skills/engineering/to-spec" },
-    { "name": "to-tickets", "path": "skills/engineering/to-tickets" },
-    { "name": "triage", "path": "skills/engineering/triage" },
+    { "name": "to-spec", "path": "skills/engineering/to-spec", "patch": "_patches/to-spec.patch" },
+    { "name": "to-tickets", "path": "skills/engineering/to-tickets", "patch": "_patches/to-tickets.patch" },
+    { "name": "triage", "path": "skills/engineering/triage", "patch": "_patches/triage.patch" },
+    { "name": "wayfinder", "path": "skills/engineering/wayfinder", "patch": "_patches/wayfinder.patch" },
     { "name": "writing-for-agents", "path": "skills/productivity/writing-for-agents" }
   ]
 }

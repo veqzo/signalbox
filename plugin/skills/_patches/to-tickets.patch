@@ -1,0 +1,30 @@
+diff --git a/SKILL.md b/SKILL.md
+index a31c1a4..9edaff6 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -20,6 +20,10 @@ Work from whatever is already in the conversation context. If the user passes a
+ 
+ If you have not already explored the codebase, do so to understand the current state of the code. Ticket titles and descriptions should use the project's domain glossary vocabulary, and respect ADRs in the area you're touching.
+ 
++<!-- orchestrator -->
++**With Paseo:** when the Paseo tools are available, run the codebase exploration on a Paseo agent with the `explorer` profile settings (read-only, OpenCode Go in presets that enable it) instead of reading the repo yourself. Give it one self-contained question and ask for `file:line` references. Wait for its finish notification and do not poll it. Without Paseo, do it as written above.
++<!-- /orchestrator -->
++
+ Look for opportunities to prefactor the code to make the implementation easier. "Make the change easy, then make the easy change."
+ 
+ ### 3. Draft vertical slices
+@@ -100,6 +104,14 @@ The end-to-end behaviour this ticket makes work, from the user's perspective, no
+ 
+ - A reference to each blocking ticket, or "None (can start immediately)". Omit this section when blockers were set as native edges.
+ 
++## Routing
++
++Populated by `/route-tickets` after the issue is created.
++
+ </issue-template>
+ 
+ In either form, avoid specific file paths or code snippets: they go stale fast. Exception: if a prototype produced a snippet that encodes a decision more precisely than prose can (state machine, reducer, schema, type shape), inline it and note briefly that it came from a prototype. Trim to the decision-rich parts, not a working demo, just the important bits.
++
++### 6. Route the new tickets
++
++When publishing `ready-for-agent` tickets to GitHub, call `/route-tickets` (`skills/route-tickets/SKILL.md`) with the new ticket numbers (`#<n>...`) so each ticket gets its `route:*` label and `## Routing` facts.

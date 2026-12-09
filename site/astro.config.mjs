@@ -16,7 +16,7 @@ export default defineConfig({
     starlight({
       title: 'signalbox',
       description:
-        'Run Claude Code and agy as one team. Specs and tickets in GitHub Issues, parallel workers in Paseo, guards in every agent.',
+        'Run Claude Code, OpenCode, and agy as one team. Specs and tickets in GitHub Issues, parallel workers in Paseo, guards in every agent.',
       social: [
         {
           icon: 'github',
@@ -61,6 +61,7 @@ export default defineConfig({
           items: [
             { label: 'Workflow', slug: 'guides/workflow' },
             { label: 'Paseo', slug: 'guides/paseo' },
+            { label: 'Agent routing', slug: 'guides/agents' },
             { label: 'Bash Guard', slug: 'guides/bash-guard' },
             { label: 'Reference', slug: 'guides/reference' },
           ],

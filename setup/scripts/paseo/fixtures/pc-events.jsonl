@@ -1,0 +1,11 @@
+{"timestamp":"2026-12-09T10:00:00Z","host":"windows-pc","type":"create_agent","agentId":"a1","labels":{"routing.ticket":"88","routing.label":"route:standard"},"decision":"allow","provider":"claude"}
+{"timestamp":"2026-12-09T10:01:00Z","host":"windows-pc","type":"permission","agentId":"a1","requestId":"r1","kind":"tool","tool":"Bash","command":"gh issue view 88","rule":"passthrough","result":"allow"}
+{"timestamp":"2026-12-09T10:02:00Z","host":"windows-pc","type":"permission","agentId":"a1","requestId":"r2","kind":"tool","tool":"Bash","command":"gh issue view 89","rule":"passthrough","result":"allow"}
+
+{bad json line
+{"timestamp":"2026-12-09T10:03:00Z","host":"windows-pc","type":"permission","agentId":"a1","requestId":"r3","kind":"tool","tool":"Bash","command":"git diff src/index.ts","rule":"passthrough","result":"deny"}
+{"timestamp":"2026-12-09T10:04:00Z","host":"windows-pc","type":"permission","agentId":"a1","requestId":"r4","kind":"tool","tool":"Bash","command":"gh issue comment 88 -b \"ok\"","rule":"implementer","result":"allow"}
+{"timestamp":"2026-12-09T10:05:00Z","host":"windows-pc","type":"permission","agentId":"a2","requestId":"r5","kind":"tool","tool":"Bash","command":"cat .env","rule":"read-only","result":"deny"}
+{"timestamp":"2026-12-09T10:06:00Z","host":"windows-pc","type":"permission","agentId":"a1","requestId":"r6","kind":"tool","tool":"Edit","rule":"passthrough","result":"allow"}
+42
+{"timestamp":"2026-12-09T10:07:00Z","host":"windows-pc","type":"notification","agentId":"a1","title":"done","push":"sent"}

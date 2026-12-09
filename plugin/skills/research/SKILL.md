@@ -3,7 +3,7 @@ name: research
 description: Investigate a question against high-trust primary sources and capture the findings as a Markdown file in the repo. Use when the user wants a topic researched, docs or API facts gathered, or reading legwork delegated to a background agent.
 ---
 
-Spin up a **background agent** to do the research, so you keep working while it reads. Start it with a fresh context window.
+Spin up a **background agent** to do the research, so you keep working while it reads. Start it with a fresh context window. When Paseo is available, run large research on the `explorer` profile (OpenCode Go in presets that enable it) in its own worktree with `notifyOnFinish: false` and `labels: { "agent-policy.forwardResult": "true" }`. Keep single-page fetches on the Claude Haiku `web-fetch` agent.
 
 Its job:
 

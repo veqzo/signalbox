@@ -6,6 +6,7 @@ import type { TestContext } from "node:test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { guardSettings } from "../shared/settings.ts";
 import type { ExecFn, Settings } from "./guard.ts";
+import type { ProfileLike } from "./roles.ts";
 
 export function makeTempPaseoHome(t: TestContext): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-agent-policy-test-"));
@@ -53,12 +54,20 @@ export function agyJson(
 
 export function createPluginHarness(options: {
   settings?: Settings;
+  settingsInvalid?: boolean;
   claudeUsage?: () => {
     fiveHourPct: number;
     weeklyPct: number;
     fiveResetsAt: string | null;
     weeklyResetsAt: string | null;
   };
+  openCodeModels?: () => Array<{
+    provider: string;
+    id: string;
+    aliases?: string[];
+    isSelectable?: boolean;
+    label: string;
+  }>;
   now?: () => number;
   shouldFailPush?: () => boolean;
 }) {
@@ -72,7 +81,9 @@ export function createPluginHarness(options: {
   const settingsNow = options.settings ?? makeSettings();
   const server = {
     registerSettings: () => ({
-      read: async () => ({ status: "ready", revision: "1", values: settingsNow }),
+      read: async () => options.settingsInvalid
+        ? { status: "invalid" }
+        : { status: "ready", revision: "1", values: settingsNow },
       subscribe: () => () => {},
     }),
     handle: (contract: { name: string }, handler: (input: unknown, ctx: unknown) => Promise<unknown>) => {
@@ -101,10 +112,20 @@ export function createPluginHarness(options: {
   const paseo = {
     config: {
       async get() {
-        return { config: { agentProfiles: [] } };
+        return { config: { agentProfiles: [] as ProfileLike[] } };
       },
     },
     providers: {
+      ...(options.openCodeModels
+        ? {
+            async listModels(provider: string) {
+              return {
+                provider,
+                models: provider === "opencode" ? options.openCodeModels?.() : [],
+              };
+            },
+          }
+        : {}),
       async listUsage() {
         claudeCalls++;
         const next = options.claudeUsage?.() ?? {

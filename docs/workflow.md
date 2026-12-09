@@ -17,7 +17,7 @@ The main session is the signal box. I talk to it, and it writes the spec and the
 - A ticket with an open blocker stays red.
 - A ticket without an open blocker turns green.
 
-Each Paseo worker builds one green ticket in its own git worktree. It comments its progress on the ticket and starts no other agents. The [agent-policy](../setup/paseo/plugins/agent-policy/README.md) Paseo plugin enforces these rules and applies the usage caps. With both providers, it moves new agents to the other provider when one reaches its cap.
+Each Paseo worker builds one green ticket in its own git worktree. It comments its progress on the ticket. Agent Policy enforces worker roles and usage caps. [Paseo agent-policy plugin](../setup/paseo/plugins/agent-policy/README.md)
 
 The tracks join at review. A push, a PR change and a merge each need my approval. The same guard hooks run in Claude Code, agy and Codex.
 
@@ -82,7 +82,7 @@ Use `/grilling` alone when you only want to stress-test a decision and need no d
 
 1. It reads the spec and the tickets and finds the frontier.
 2. It creates an **integration branch**.
-3. For each frontier ticket it creates a Paseo worktree from the integration branch and starts a worker in it. At most three run at a time. The profile depends on the size: `implementer-fast`, `implementer` or `implementer-hard`.
+3. For each frontier ticket it creates a Paseo worktree from the integration branch and starts a worker in it. At most three run at a time. The `route:*` label selects the worker. Use `/route-tickets` to label ready tickets. Unlabeled tickets use `implementer`. [Ticket routing](agents.md#ticket-routing)
 4. The brief is short. It names the ticket, points to the spec, and names the check:
 
    ```text

@@ -50,7 +50,7 @@ Dokploy adds the basic Traefik labels itself when a domain is set in its Domains
 
 ## Skills
 
-The plugin ships 26 skills in [`plugin/skills/`](../plugin/skills). Each folder keeps its license. [`THIRD_PARTY_NOTICES.md`](../plugin/skills/THIRD_PARTY_NOTICES.md) lists the upstream and commit of each one. Skills marked *manual* have `disable-model-invocation: true`: only `/name` starts them, and their description costs no context.
+The plugin ships 28 skills in [`plugin/skills/`](../plugin/skills). Each folder keeps its license. [`THIRD_PARTY_NOTICES.md`](../plugin/skills/THIRD_PARTY_NOTICES.md) lists their upstream credits. Skills marked *manual* start only when you call `/name`.
 
 **Workflow** ([mattpocock/skills](https://github.com/mattpocock/skills), MIT, adapted to Paseo and `gh`):
 
@@ -79,6 +79,8 @@ The plugin ships 26 skills in [`plugin/skills/`](../plugin/skills). Each folder 
 | `ship` | manual | Commit, check, and push the current feature branch. Calling it is the approval for that one push. Never `main`, never a force push. |
 | `release` | manual | Bump the version, write the changelog, tag. Asks before each push. |
 | `worktree-setup` | | Write `paseo.json` so Paseo worktrees install dependencies and get a `check` script |
+| `route-tickets` | | Set the route label and record the facts for each ready GitHub ticket |
+| `wayfinder` | manual | Track a large planning effort in linked decision tickets |
 
 The Pocock skills are vendored from a pinned commit. Local changes are kept as patch files in [`plugin/skills/_patches/`](../plugin/skills/_patches), so each skill can be compared with upstream. The Paseo skills (`/paseo`, `/paseo-handoff`, `/paseo-advisor`, ...) come with Paseo and are not in this plugin.
 
@@ -225,7 +227,7 @@ All except this plugin come from `anthropics/claude-plugins-official`. Other MCP
 
 | Script | What it does |
 |---|---|
-| [`sync-agents.js`](../setup/scripts/agents/sync-agents.js) | Writes `CLAUDE.md`, rules, skills, hooks and agents from `AGENT_SOURCE_DIR` (default `~/.claude`) into the agy (`~/.gemini/config/`) and Codex (`~/.codex/`) formats. `--only agy` or `--only codex` limits it. Drops `claude-only` blocks, keeps `orchestrator` blocks for agy. Stops when an agy file is over 24,000 bytes. |
+| [`sync-agents.js`](../setup/scripts/agents/sync-agents.js) | Syncs from `AGENT_SOURCE_DIR` (default `~/.claude`) to agy, Codex, and OpenCode. Use `--only agy`, `--only codex`, or `--only opencode` to target one. OpenCode gets instructions and the explorer and implementer modes under `~/.config/opencode/`. |
 | [`agy-extra.md`](../setup/scripts/agents/agy-extra.md), [`codex-extra.md`](../setup/scripts/agents/codex-extra.md) | Extra text per tool. For agy: the worker contract, the `STATUS:` format and a table that maps Claude tools to agy (Skill tool → read the skill file). |
 | [`apply.js`](../setup/scripts/setup/apply.js) | One run per machine: pull `~/.claude`, run the agent sync, rebuild the Paseo config when it is stale (`--host windows-pc` or `macbook`, `--preset` or `PASEO_CONFIG_PRESET`). `--dry-run` shows a preview. Waits until you quit Paseo before it writes. |
 | [`build-config.js`](../setup/scripts/paseo/build-config.js) | Merges the JSONC sources, validates them against the pinned schema, keeps local secrets of the old file, writes `~/.paseo/config.json` |

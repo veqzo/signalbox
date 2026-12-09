@@ -27,4 +27,8 @@ Each round the user answers reshapes the tree: settled decisions push the fronti
 
 Finding _facts_ is your job, never the user's. When a frontier question needs a fact from the environment (filesystem, tools, etc.), dispatch a sub-agent with a fresh context window to find it; don't ask the user for anything you could look up yourself. Don't block on it: a running exploration is an unsettled prerequisite, so only the questions downstream of it wait for the sub-agent to report; ask the rest of the frontier now. The _decisions_ are the user's: put each to them and wait.
 
+<!-- orchestrator -->
+**With Paseo:** when the Paseo tools are available, run each fact search on a Paseo agent with the `explorer` profile settings (read-only, OpenCode Go in presets that enable it) instead of reading the repo yourself. Give it one self-contained question and ask for `file:line` references. Wait for its finish notification and do not poll it. Without Paseo, do it as written above.
+<!-- /orchestrator -->
+
 The session is done when the frontier is empty: every branch of the design tree visited, nothing left silently assumed. Do not act on it until the user confirms you have reached a shared understanding.

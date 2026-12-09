@@ -4,9 +4,11 @@ import { z } from "zod";
 const usage = z.object({
   fiveHourPct: z.number().nullable(),
   weeklyPct: z.number().nullable(),
+  monthlyPct: z.number().nullable().optional(),
   resetsAt: z.string().nullable(),
   fiveHourResetsAt: z.string().nullable().optional(),
   weeklyResetsAt: z.string().nullable().optional(),
+  monthlyResetsAt: z.string().nullable().optional(),
   fetchedAt: z.string().nullable(),
   estimate: z.boolean(),
   limitUntil: z.string().nullable(),
@@ -57,6 +59,12 @@ const status = z.object({
     over: z.string().nullable(),
     usage: usage.nullable(),
   }),
+  opencode: z
+    .object({
+      over: z.string().nullable(),
+      usage: usage.nullable(),
+    })
+    .optional(),
 });
 
 export type GuardStatus = z.infer<typeof status>;

@@ -14,6 +14,7 @@ const WINDOWS = process.platform === 'win32'
 // agy default model for a plain `agy` run. Paseo agents pick the model from
 // their profile, and agent-policy allows only Gemini models there.
 const AGY_MODEL = 'Gemini 4 Hydrogen (High)'
+const PROVIDERS = new Set(['codex', 'agy', 'opencode'])
 const MATCHERS = {
   codex: { shell: 'Bash', edit: 'Edit|Write' },
   agy: { shell: 'run_command', edit: 'write_to_file|replace_file_content|multi_replace_file_content' },
@@ -224,6 +225,105 @@ function codexAgents(source = SOURCE) {
   return agents
 }
 
+const OPENCODE_PROTECTED_RESOURCES = [
+  '*.env', '*.env.*', '*.envrc', '*.env-*', '*.env_*', '*.env:*', '*.env *',
+  '*.pem', '*.key', '*.p12', '*.pfx', '*.ppk', '*.jks', '*.keystore',
+  '*id_rsa*', '*id_ed25519*', '*id_ecdsa*', '*id_dsa*',
+  '*.npmrc', '*.netrc', '*.pypirc', '*.tfvars*', '*credentials*', '*secret*',
+  // Windows can expose protected filenames through DOS short names.
+  ...Array.from('123456789', (digit) => `*~${digit}*`),
+]
+// Shell resources can include quotes and arguments after the filename.
+const OPENCODE_SHELL_PROTECTED = OPENCODE_PROTECTED_RESOURCES.map((resource) =>
+  resource.endsWith('*') ? resource : `${resource}*`)
+
+function opencodeProtectedRules(actions) {
+  return actions.flatMap((action) => [
+    ...OPENCODE_PROTECTED_RESOURCES.map((resource) => ({ action, resource, effect: 'deny' })),
+    { action, resource: '*.env.example', effect: 'allow' },
+  ])
+}
+
+function opencodeAgentMarkdown(description, permissionRules, body) {
+  const permissionLines = permissionRules.flatMap(({ action, resource, effect }) => [
+    `  - action: ${action === '*' ? '"*"' : action}`,
+    `    resource: ${JSON.stringify(resource)}`,
+    `    effect: ${effect}`,
+  ])
+  return [
+    '---',
+    `description: ${description}`,
+    'mode: primary',
+    'permissions:',
+    ...permissionLines,
+    '---',
+    `<!-- ${MARKER} -->`,
+    '',
+    body,
+    '',
+  ].join('\n')
+}
+
+const OPENCODE_SAFE_GIT_COMMANDS = [
+  'git status',
+  'git diff',
+  'git log',
+  'git show',
+  'git ls-files',
+  'git rev-parse --abbrev-ref HEAD',
+  'git branch --show-current',
+]
+
+function opencodeExplorerAgent() {
+  // Omit grep: OpenCode v2.4.6 passes the search pattern/dir as resource, so grep bypasses file-path denials.
+  const readTools = ['read', 'glob', 'list']
+  return opencodeAgentMarkdown(
+    'Read-only repository explorer',
+    [
+      { action: '*', resource: '*', effect: 'deny' },
+      ...readTools.map((action) => ({ action, resource: '*', effect: 'allow' })),
+      ...opencodeProtectedRules(readTools),
+      { action: 'grep', resource: '*', effect: 'deny' },
+      { action: 'external_directory', resource: '*', effect: 'deny' },
+      { action: 'task', resource: '*', effect: 'deny' },
+      { action: 'edit', resource: '*', effect: 'deny' },
+      { action: 'shell', resource: '*', effect: 'deny' },
+      ...OPENCODE_SAFE_GIT_COMMANDS.map((resource) => ({ action: 'shell', resource, effect: 'allow' })),
+    ],
+    'Read-only review. Do not edit, create or delete files. Do not commit, push or change branches. Answer with file:line references. Start no other agents.',
+  )
+}
+
+// Pushes, GitHub writes and remote or admin commands ask first. These patterns match command text only, so a
+// wrapped command passes them. They stop mistakes, not a hostile model.
+const OPENCODE_SHELL_APPROVAL = [
+  'git push*', 'git * push*', 'gh pr create*', 'gh pr merge*', 'gh pr edit*', 'gh pr close*',
+  'gh pr comment*', 'gh pr review*', 'gh release *', 'gh api *',
+  'gh workflow run*', 'gh run rerun*', 'gh run cancel*', 'gh run delete*', 'gh secret *', 'gh variable set*', 'gh variable delete*', 'gh repo edit*', 'gh repo delete*', 'git remote set-url*', 'ssh *', 'scp *', 'rsync *', 'bao *', 'sudo *', 'docker push*', 'mongosh*',
+]
+
+function opencodeImplementerFastAgent() {
+  const readTools = ['read', 'glob', 'list']
+  const fileTools = [...readTools, 'edit']
+  return opencodeAgentMarkdown(
+    'Fast worktree implementer',
+    [
+      { action: '*', resource: '*', effect: 'deny' },
+      ...fileTools.map((action) => ({ action, resource: '*', effect: 'allow' })),
+      ...opencodeProtectedRules(fileTools),
+      { action: 'grep', resource: '*', effect: 'deny' },
+      { action: 'external_directory', resource: '*', effect: 'deny' },
+      { action: 'task', resource: '*', effect: 'deny' },
+      // Open shell (accepted risk, #70): the worker can reach whatever its OS user can.
+      { action: 'shell', resource: '*', effect: 'allow' },
+      ...OPENCODE_SHELL_APPROVAL.map((resource) => ({ action: 'shell', resource, effect: 'ask' })),
+      ...OPENCODE_SHELL_PROTECTED.map((resource) => ({ action: 'shell', resource, effect: 'deny' })),
+      { action: 'question', resource: '*', effect: 'allow' },
+    ],
+    'You are a worker. Implement the ticket in the brief. Start no other agents.',
+  )
+}
+
 function stat(file) {
   try {
     return fs.lstatSync(file, { throwIfNoEntry: false })
@@ -285,7 +385,7 @@ function userOnly(skillDir) {
   return Boolean(front && /^disable-model-invocation:\s*true\s*$/m.test(front[1]))
 }
 
-function planSync(home, only, warn = () => {}) {
+function planSync(home, { only, warn }) {
   const envSource = process.env.AGENT_SOURCE_DIR
   const source = envSource ? path.resolve(envSource) : SOURCE
   const configDir = envSource ? source : path.join(home, '.claude')
@@ -304,7 +404,7 @@ function planSync(home, only, warn = () => {}) {
     changes.push({ target, backup: true })
   }
 
-  if (only !== 'agy') {
+  if (!only || only === 'codex') {
     const codex = path.join(home, '.codex')
     for (const target of [
       path.join(codex, 'agents', 'entry'),
@@ -347,7 +447,7 @@ function planSync(home, only, warn = () => {}) {
     if (stat(staleRules)?.isFile() && read(staleRules).includes('~/.Codex/rules/')) retire(staleRules)
   }
 
-  if (only !== 'codex') {
+  if (!only || only === 'agy') {
     const agy = path.join(home, '.gemini', 'config')
     const agyRulesDir = path.join(agy, 'rules')
     checkParents(home, path.join(agyRulesDir, 'entry'))
@@ -387,6 +487,20 @@ function planSync(home, only, warn = () => {}) {
       }],
     }))
   }
+  if (!only || only === 'opencode') {
+    const opencodeDir = path.join(home, '.config', 'opencode')
+    const opencodeAgentsFile = path.join(opencodeDir, 'AGENTS.md')
+    const explorerAgentFile = path.join(opencodeDir, 'agents', 'explorer-opencode.md')
+    const fastAgentFile = path.join(opencodeDir, 'agents', 'implementer-fast.md')
+    checkParents(home, explorerAgentFile)
+    file(opencodeAgentsFile, globalRules('opencode', configDir, source, { customSource: Boolean(envSource) }))
+    file(explorerAgentFile, opencodeExplorerAgent())
+    const fastAgentInfo = stat(fastAgentFile)
+    const fastAgentManaged = fastAgentInfo?.isFile() && managed(read(fastAgentFile))
+    // A user-owned file with this name stays untouched.
+    if (!fastAgentInfo || fastAgentManaged) file(fastAgentFile, opencodeImplementerFastAgent())
+    else warn(`${fastAgentFile} is user-owned; implementer-fast runs with its permissions`)
+  }
   return changes
 }
 
@@ -423,14 +537,18 @@ function applyChange({ target, content, link, backup }, home, backupRoot) {
 function main(args = process.argv.slice(2)) {
   const { values } = parseArgs({
     args,
-    options: { 'dry-run': { type: 'boolean' }, home: { type: 'string' }, only: { type: 'string' } },
+    options: {
+      'dry-run': { type: 'boolean' },
+      home: { type: 'string' },
+      only: { type: 'string' },
+    },
   })
-  if (values.only !== undefined && !Object.hasOwn(MATCHERS, values.only)) {
-    throw new Error('--only must be codex or agy')
+  if (values.only !== undefined && !PROVIDERS.has(values.only)) {
+    throw new Error('--only must be codex, agy, or opencode')
   }
   if (values.home === '') throw new Error('--home needs a directory')
   const home = path.resolve(values.home ?? os.homedir())
-  const changes = planSync(home, values.only, (message) => console.warn(`Warning: ${message}`))
+  const changes = planSync(home, { only: values.only, warn: (message) => console.warn(`Warning: ${message}`) })
   if (changes.some(({ backup }) => backup)) checkParents(home, path.join(home, '.claude-sync-backup', 'entry'))
   const date = new Date().toISOString().replaceAll(':', '-')
   const backupRoot = path.join(home, '.claude-sync-backup', `${date}-${randomUUID()}`)

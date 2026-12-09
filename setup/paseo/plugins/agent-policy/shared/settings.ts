@@ -4,13 +4,14 @@ import { migrateSettings } from "./migrate.ts";
 
 const pct = z.number().int().min(1).max(100);
 const caps = z.object({ fiveHourPct: pct, weeklyPct: pct });
+const goCaps = z.object({ fiveHourPct: pct, weeklyPct: pct, monthlyPct: pct.default(95) });
 const nonEmpty = z.string().trim().min(1);
 
 export const PROVIDER_MODES = ["auto", "claude-only", "antigravity-only"] as const;
 export type ProviderMode = (typeof PROVIDER_MODES)[number];
 
 export const DEFAULT_CLAUDE_BY_ROLE = {
-  orchestrator: "claude-opus-5-5",
+  orchestrator: "claude-sonnet-5-5",
   implementer: "claude-sonnet-5-5",
   explorer: "claude-haiku-5-5",
   reviewer: "reviewer-claude",
@@ -39,13 +40,21 @@ export const DEFAULT_HANDOFF = {
 export const guardSettings = defineSettings({
   id: "agent-policy",
   scope: "host",
-  version: 3,
+  version: 4,
   migrate: migrateSettings,
   schema: z.object({
     providerMode: z.enum(PROVIDER_MODES).default("auto"),
     caps: z
-      .object({ gemini: caps, claude: caps })
-      .default({ gemini: { fiveHourPct: 90, weeklyPct: 90 }, claude: { fiveHourPct: 85, weeklyPct: 80 } }),
+      .object({
+        gemini: caps,
+        claude: caps,
+        opencode: goCaps.default({ fiveHourPct: 90, weeklyPct: 90, monthlyPct: 95 }),
+      })
+      .default({
+        gemini: { fiveHourPct: 90, weeklyPct: 90 },
+        claude: { fiveHourPct: 70, weeklyPct: 80 },
+        opencode: { fiveHourPct: 90, weeklyPct: 90, monthlyPct: 95 },
+      }),
     fallback: z
       .object({
         enabled: z.boolean(),
@@ -70,6 +79,8 @@ export const guardSettings = defineSettings({
     /** Case-insensitive substring of the agy usage group name. */
     geminiUsageGroups: z.string().trim().min(1).max(128).default("gemini"),
     switchHintPct: pct.default(85),
+    paceMarginPct: z.number().int().min(0).max(100).default(15),
+    opencodePaceMarginPct: z.number().int().min(0).max(100).default(10),
     geminiModels: z.array(z.string().trim().min(1)).min(1).default([...DEFAULT_GEMINI_MODELS]),
     handoff: z
       .object({

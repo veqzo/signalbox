@@ -15,11 +15,20 @@ export const GUIDES = [
   {
     slug: 'paseo',
     title: 'Paseo',
-    fullTitle: 'Paseo with Claude Code and the Antigravity CLI',
+    fullTitle: 'Paseo with Claude Code, OpenCode, and the Antigravity CLI',
     href: '/guides/paseo/',
-    summary: 'Hosts, presets, profiles and the VPS container',
+    summary: 'Agent profiles, model routing, OpenCode Go, and host setup',
     badge: 'guide',
     icon: 'paseo',
+  },
+  {
+    slug: 'agents',
+    title: 'Agent routing',
+    fullTitle: 'Agent routing',
+    href: '/guides/agents/',
+    summary: 'Route labels, OpenCode eligibility, escalation, and usage limits',
+    badge: 'guide',
+    icon: 'workflow',
   },
   {
     slug: 'bash-guard',
@@ -134,7 +143,7 @@ function normalizePath(href) {
 }
 
 /**
- * Build an ordered skill catalog with sequential lever numbers `01`–`26`
+ * Build an ordered skill catalog with sequential lever numbers
  * derived from `buildSkillSidebar` and Skill page frontmatter.
  */
 export function buildSiteCatalog({ skillPagesDir }) {

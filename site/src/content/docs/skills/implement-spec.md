@@ -13,7 +13,7 @@ sidebar:
 
 `implement-spec` builds a complete spec issue and its sub-issue tickets onto one integration branch. It reads the ticket dependency graph and finds the frontier of open tickets with no open blockers.
 
-With Paseo, it creates a worktree from the integration branch for each frontier ticket and starts up to three worker agents in parallel (`implementer-fast`, `implementer`, or `implementer-hard`). Each worker builds its ticket with [tdd](/skills/tdd/), runs the `check` script from `paseo.json`, posts progress comments on the ticket, and ends with a `STATUS:` block. After each worker finishes, the orchestrator checks the worktree, reviews the diff, merges the branch into the integration branch, archives the workspace, and starts newly unblocked tickets.
+With Paseo, it creates a worktree from the integration branch for each frontier ticket and starts up to three workers in parallel. The route label selects `implementer-fast`, `implementer-standard`, or `implementer`. Each worker builds its ticket with [tdd](/skills/tdd/), runs the `check` script from `paseo.json`, posts progress comments on the ticket, and reports its status. The orchestrator checks each worktree, reviews the diff, merges the branch into the integration branch, archives the workspace, and starts newly unblocked tickets. [Ticket routing](/guides/agents/#ticket-routing)
 
 Without Paseo, it follows the default steps using subagents for exploration, implementation, and merging.
 

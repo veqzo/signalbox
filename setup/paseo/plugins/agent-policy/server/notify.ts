@@ -232,7 +232,7 @@ let tmpCounter = 0;
 export function createNotifier(
   server: PluginServerContext,
   now: () => number = Date.now,
-  options?: { stateFile?: string },
+  options?: { stateFile?: string; onDeliver?: (alert: Alert, delivery: Delivery) => void },
 ): Notifier {
   const lastSent = new Map<string, number>();
   const initial = readPersistedState(options?.stateFile);
@@ -265,7 +265,9 @@ export function createNotifier(
     const [push, remote] = await Promise.all([sendPush(server, alert), sendNtfy(ntfy, alert)]);
     if (push.startsWith("failed") || remote.startsWith("failed"))
       console.warn(`[agent-policy] notification "${alert.key}": push ${push}, ntfy ${remote}`);
-    return { push, ntfy: remote };
+    const delivery = { push, ntfy: remote };
+    options?.onDeliver?.(alert, delivery);
+    return delivery;
   };
 
   const send = async (alert: Alert, ntfy: NtfyTarget): Promise<Delivery> => {

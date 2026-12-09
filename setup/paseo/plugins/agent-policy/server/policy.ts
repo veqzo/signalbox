@@ -1,17 +1,19 @@
 // Pure routing logic for new agents. No I/O, no SDK imports, so `node --test`
 // runs it directly with type stripping.
 
-import { isReadOnlyConfig } from "./readonly.ts";
+import { isReadOnlyConfig, READ_ONLY_MARKER } from "./readonly.ts";
 import type { ProfileLike, Role } from "./roles.ts";
 
 /** Usage of one provider. Percent values are 0-100; null means unknown. */
 export interface Usage {
   fiveHourPct: number | null;
   weeklyPct: number | null;
+  monthlyPct?: number | null;
   /** Earliest reset of a window that is over its cap, ISO 8601. */
   resetsAt: string | null;
   fiveHourResetsAt?: string | null;
   weeklyResetsAt?: string | null;
+  monthlyResetsAt?: string | null;
   /** When Paseo or agy reported these numbers, ISO 8601. */
   fetchedAt: string | null;
   /** True when the numbers are old or derived from a limit message, not a fresh report. */
@@ -30,6 +32,7 @@ export interface ThirdPartyUsage {
 export interface Caps {
   fiveHourPct: number;
   weeklyPct: number;
+  monthlyPct?: number;
 }
 
 export interface ClaudeByRole {
@@ -37,13 +40,14 @@ export interface ClaudeByRole {
   readonly implementer?: string;
   readonly explorer?: string;
   readonly reviewer?: string;
+  readonly router?: string;
 }
 
 export type ProviderMode = "auto" | "claude-only" | "antigravity-only";
 
 export interface PolicySettings {
   providerMode?: ProviderMode;
-  caps: { gemini: Caps; claude: Caps };
+  caps: { gemini: Caps; claude: Caps; opencode?: Caps };
   fallback: {
     enabled: boolean;
     claudeModel: string;
@@ -63,6 +67,13 @@ export interface AgentConfig {
   providerOptions?: unknown;
 }
 
+export interface OpenCodeModelAvailability {
+  readonly id: string;
+  readonly provider?: string;
+  readonly aliases?: readonly string[];
+  readonly isSelectable?: boolean;
+}
+
 export interface PolicyInput {
   config: AgentConfig;
   role: Role;
@@ -70,6 +81,8 @@ export interface PolicyInput {
   settings: PolicySettings;
   gemini: Usage | undefined;
   claude: Usage | undefined;
+  opencodeGo?: Usage | undefined;
+  openCodeModels?: readonly OpenCodeModelAvailability[];
   geminiSignedOut: boolean;
   now: Date;
 }
@@ -88,6 +101,30 @@ export interface Decision {
 
 export const GEMINI = "antigravity";
 export const CLAUDE = "claude";
+export const OPENCODE = "opencode";
+export const DEFAULT_OPENCODE_CAPS: Caps = { fiveHourPct: 90, weeklyPct: 90, monthlyPct: 95 };
+export const OPENCODE_GO_PRIMARY_MODEL = "opencode-go/deepseek-v4.1-flash";
+export const OPENCODE_GO_BACKUP_MODEL = "opencode-go/glm-5.3-flash";
+
+export function isOpenCodeGoModel(model: string | undefined): boolean {
+  return typeof model === "string" && model.startsWith("opencode-go/");
+}
+
+function isOpenCodeModelAvailable(
+  modelId: string,
+  openCodeModels: readonly OpenCodeModelAvailability[] | undefined,
+): boolean {
+  if (!openCodeModels || openCodeModels.length === 0) return true;
+  const shortId = modelId.startsWith("opencode-go/") ? modelId.slice("opencode-go/".length) : modelId;
+  const matches = openCodeModels.filter(
+    (entry) =>
+      entry.id === modelId ||
+      entry.aliases?.includes(modelId) ||
+      ((entry.provider === undefined || entry.provider === OPENCODE || entry.provider === "opencode-go") &&
+        (entry.id === shortId || entry.aliases?.includes(shortId))),
+  );
+  return matches.some((entry) => entry.isSelectable !== false);
+}
 
 export const GEMINI_ENV: Readonly<Record<string, string>> = {
   AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
@@ -140,8 +177,13 @@ export interface CapStatus {
   readonly resetsAtMs: number | null;
 }
 
-function windowResetMs(usage: Usage, window: "fiveHour" | "weekly"): number | null {
-  const specific = window === "fiveHour" ? usage.fiveHourResetsAt : usage.weeklyResetsAt;
+function windowResetMs(usage: Usage, window: "fiveHour" | "weekly" | "monthly"): number | null {
+  const specific =
+    window === "fiveHour"
+      ? usage.fiveHourResetsAt
+      : window === "weekly"
+        ? usage.weeklyResetsAt
+        : usage.monthlyResetsAt;
   const raw = specific !== undefined ? specific : usage.resetsAt;
   return parseTimeMs(raw);
 }
@@ -152,6 +194,7 @@ export function capCheck(
   caps: Caps,
   now: Date,
   maxAgeMs: number = DEFAULT_MAX_AGE_MS,
+  options?: { keepCappedUntilReset?: boolean },
 ): CapStatus | null {
   if (!usage) return null;
   const nowMs = now.getTime();
@@ -162,8 +205,10 @@ export function capCheck(
   let fiveHourReset: number | null = null;
   let weeklyReason: string | null = null;
   let weeklyReset: number | null = null;
+  let monthlyReason: string | null = null;
+  let monthlyReset: number | null = null;
 
-  if (isFreshNumbers(usage, nowMs, maxAgeMs)) {
+  if (isFreshNumbers(usage, nowMs, maxAgeMs) || options?.keepCappedUntilReset) {
     const fhReset = windowResetMs(usage, "fiveHour");
     if ((fhReset === null || fhReset > nowMs) && usage.fiveHourPct !== null && usage.fiveHourPct >= caps.fiveHourPct) {
       fiveHourReason = `5h window at ${Math.round(usage.fiveHourPct)}% (cap ${caps.fiveHourPct}%)`;
@@ -175,15 +220,28 @@ export function capCheck(
       weeklyReason = `weekly window at ${Math.round(usage.weeklyPct)}% (cap ${caps.weeklyPct}%)`;
       weeklyReset = wkReset;
     }
+
+    const moReset = windowResetMs(usage, "monthly");
+    if (
+      caps.monthlyPct !== undefined &&
+      (moReset === null || moReset > nowMs) &&
+      usage.monthlyPct !== null &&
+      usage.monthlyPct !== undefined &&
+      usage.monthlyPct >= caps.monthlyPct
+    ) {
+      monthlyReason = `monthly window at ${Math.round(usage.monthlyPct)}% (cap ${caps.monthlyPct}%)`;
+      monthlyReset = moReset;
+    }
   }
 
-  const reason = limited ? "limit message" : (fiveHourReason ?? weeklyReason);
+  const reason = limited ? "limit message" : (fiveHourReason ?? weeklyReason ?? monthlyReason);
   if (!reason) return null;
 
   const resetCandidates = [
     ...(limited && limitMs !== null ? [limitMs] : []),
     ...(fiveHourReason !== null && fiveHourReset !== null ? [fiveHourReset] : []),
     ...(weeklyReason !== null && weeklyReset !== null ? [weeklyReset] : []),
+    ...(monthlyReason !== null && monthlyReset !== null ? [monthlyReset] : []),
   ];
   return {
     reason,
@@ -197,18 +255,20 @@ export function overCap(
   caps: Caps,
   now: Date,
   maxAgeMs: number = DEFAULT_MAX_AGE_MS,
+  options?: { keepCappedUntilReset?: boolean },
 ): string | null {
-  return capCheck(usage, caps, now, maxAgeMs)?.reason ?? null;
+  return capCheck(usage, caps, now, maxAgeMs, options)?.reason ?? null;
 }
 
 function clampClaudeProfileMode(
-  source: Pick<AgentConfig, "modeId" | "systemPrompt">,
+  sourceMode: AgentConfig["modeId"],
   profileModeId: string | null | undefined,
+  preserveReadOnly: boolean,
 ): string {
-  if (source.modeId === "plan") return "plan";
-  if (isReadOnlyConfig(source)) return "auto";
+  if (sourceMode === "plan") return "plan";
+  if (preserveReadOnly) return "auto";
   if (profileModeId === "bypassPermissions" || profileModeId === "full-access") return "acceptEdits";
-  return profileModeId ?? (TO_CLAUDE_MODE[source.modeId ?? "default"] ?? "default");
+  return profileModeId ?? (TO_CLAUDE_MODE[sourceMode ?? "default"] ?? "default");
 }
 
 function fallbackSystemPrompt(source: AgentConfig, profile: ProfileLike): string | undefined {
@@ -227,13 +287,18 @@ function toClaude(
   const roleEntry = role !== "unknown" ? settings.fallback.claudeByRole?.[role] : undefined;
   const value = roleEntry ?? settings.fallback.claudeModel;
   const profile = profiles.find((entry) => entry.provider === CLAUDE && entry.id === value);
+  // The Antigravity reviewer uses a full-access provider mode. Keep the
+  // reviewer's intent when moving to a Claude mode that supports the guard.
+  const preserveReadOnly = isReadOnlyConfig(config) ||
+    (role === "reviewer" && config.modeId === "full-access" &&
+      config.systemPrompt?.trimStart().startsWith(READ_ONLY_MARKER) === true);
   if (profile) {
-    const profilePrompt = fallbackSystemPrompt(config, profile);
+    const profilePrompt = preserveReadOnly ? config.systemPrompt : fallbackSystemPrompt(config, profile);
     return {
       ...config,
       provider: CLAUDE,
       model: profile.model ?? settings.fallback.claudeModel,
-      modeId: clampClaudeProfileMode(config, profile.modeId),
+      modeId: clampClaudeProfileMode(config.modeId, profile.modeId, preserveReadOnly),
       thinkingOptionId: profile.thinkingOptionId ?? undefined,
       ...(profilePrompt !== undefined ? { systemPrompt: profilePrompt } : {}),
       providerOptions: undefined,
@@ -243,7 +308,7 @@ function toClaude(
     ...config,
     provider: CLAUDE,
     model: value,
-    modeId: TO_CLAUDE_MODE[config.modeId ?? "default"] ?? "default",
+    modeId: clampClaudeProfileMode(config.modeId, undefined, preserveReadOnly),
     thinkingOptionId: undefined,
     providerOptions: undefined,
   };
@@ -254,6 +319,7 @@ const GEMINI_BY_ROLE: Readonly<Record<Exclude<Role, "unknown">, string>> = {
   implementer: "implementer",
   explorer: "explorer",
   reviewer: "reviewer",
+  router: "router",
 };
 
 function clampGeminiProfileMode(
@@ -336,9 +402,50 @@ export function mergeAgentConfig<T extends AgentConfig>(original: T, decided: Ag
 }
 
 export function decide(input: PolicyInput): Decision {
-  const { config, role, profiles, settings, gemini, claude, geminiSignedOut, now } = input;
+  const { config, role, profiles, settings, gemini, claude, opencodeGo, openCodeModels, geminiSignedOut, now } = input;
   const mode = settings.providerMode ?? "auto";
   const maxAgeMs = pollWindowMs(settings.pollSeconds ?? DEFAULT_POLL_SECONDS);
+  if (config.provider === OPENCODE && isOpenCodeGoModel(config.model)) {
+    const opencodeOver = overCap(opencodeGo, settings.caps.opencode ?? DEFAULT_OPENCODE_CAPS, now, maxAgeMs, {
+      keepCappedUntilReset: true,
+    });
+    if (opencodeOver) {
+      return {
+        config,
+        env: {},
+        event: { kind: "blocked", provider: OPENCODE, reason: `OpenCode Go: ${opencodeOver}` },
+      };
+    }
+    if (
+      config.model === OPENCODE_GO_PRIMARY_MODEL &&
+      !isOpenCodeModelAvailable(OPENCODE_GO_PRIMARY_MODEL, openCodeModels)
+    ) {
+      if (isOpenCodeModelAvailable(OPENCODE_GO_BACKUP_MODEL, openCodeModels)) {
+        return {
+          config: { ...config, model: OPENCODE_GO_BACKUP_MODEL },
+          env: {},
+          event: { kind: "model", from: config.model, to: OPENCODE_GO_BACKUP_MODEL },
+        };
+      }
+      return {
+        config,
+        env: {},
+        event: {
+          kind: "blocked",
+          provider: OPENCODE,
+          reason: `OpenCode Go: ${OPENCODE_GO_PRIMARY_MODEL} and ${OPENCODE_GO_BACKUP_MODEL} are unavailable`,
+        },
+      };
+    }
+    if (config.model && !isOpenCodeModelAvailable(config.model, openCodeModels)) {
+      return {
+        config,
+        env: {},
+        event: { kind: "blocked", provider: OPENCODE, reason: `OpenCode Go: ${config.model} is unavailable` },
+      };
+    }
+    return { config, env: {}, event: null };
+  }
   const geminiOver = overCap(gemini, settings.caps.gemini, now, maxAgeMs);
   const claudeOver = overCap(claude, settings.caps.claude, now, maxAgeMs);
   const geminiIssue = geminiSignedOut ? "sign in required" : geminiOver;

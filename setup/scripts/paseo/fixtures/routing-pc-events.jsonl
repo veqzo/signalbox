@@ -1,0 +1,3 @@
+{"timestamp":"2026-12-01T10:00:00Z","host":"pc","type":"agent","phase":"end","agentId":"a1","profile":"implementer-fast","routing":{"ticket":"101","label":"route:fast"},"openCodeUsageStart":{"fiveHourPct":5,"weeklyPct":10,"monthlyPct":10},"openCodeUsageEnd":{"fiveHourPct":9,"weeklyPct":14,"monthlyPct":14}}
+{"timestamp":"2026-12-01T11:00:00Z","host":"pc","type":"agent","phase":"end","agentId":"a2","profile":"implementer-fast","labels":{"routing.ticket":"102","routing.label":"route:standard"},"openCodeUsageStart":{"fiveHourPct":10,"weeklyPct":14,"monthlyPct":null},"openCodeUsageEnd":{"fiveHourPct":12,"weeklyPct":17,"monthlyPct":null}}
+{not-valid-json

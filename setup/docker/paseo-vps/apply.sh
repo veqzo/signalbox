@@ -56,6 +56,10 @@ else
   echo "[agents] Antigravity rules, hooks and skills"
   in_container node "$cfg/scripts/agents/sync-agents.js" --only agy
 fi
+if [[ "$preset" == "both" ]]; then
+  echo "[agents] OpenCode rules and agents"
+  in_container node "$cfg/scripts/agents/sync-agents.js" --only opencode
+fi
 
 echo "[paseo] checking the config (preset $preset)"
 if check="$(in_container node "$cfg/scripts/paseo/build-config.js" --host vps --preset "$preset" --check 2>&1)"; then

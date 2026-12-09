@@ -50,7 +50,7 @@ test("poll timer refreshes Claude numbers as well as Gemini numbers even when Ge
     claudeFivePct = 92;
     geminiAuthError = true;
 
-    // Advance one poll interval: timer should poll Gemini (hitting authError) AND Claude (92% >= 85% cap).
+    // Advance one poll interval: timer should poll Gemini (hitting authError) AND Claude (92% >= 70% cap).
     t.mock.timers.tick(600_000);
     await flush();
 
@@ -207,7 +207,7 @@ test("limit message or agent path sends the single cap alert if it fires first, 
     const createAfter = harness.hooks.get("agent.create.after");
     assert.ok(createBefore && createAfter);
 
-    // 1. Agent path discovers Claude is over cap (90% >= 85%) -> sends 1 cap alert (even when blocked).
+    // 1. Agent path discovers Claude is over cap (90% >= 70%) -> sends 1 cap alert (even when blocked).
     claudeFivePct = 90;
     await assert.rejects(
       createBefore(
@@ -929,7 +929,7 @@ test("repeated polls with fluctuating usage during one capped period send exactl
 
   const fiveReset = "2026-12-04T14:00:00.000Z";
   const weeklyReset = "2026-12-08T12:00:00.000Z";
-  let fiveHourPct = 86; // cap is 85%
+  let fiveHourPct = 71; // cap is 70%
 
   const harness = createPluginHarness({
     now: () => Date.now(),
@@ -956,19 +956,19 @@ test("repeated polls with fluctuating usage during one capped period send exactl
     const refreshStatus = harness.handlers.get("agent-policy.refresh");
     assert.ok(refreshStatus);
 
-    // 1. Poll at 12:00 -> 86% (over 85% cap) -> sends 1st alert.
+    // 1. Poll at 12:00 -> 71% (over 70% cap) -> sends 1st alert.
     await refreshStatus({}, { paseo: harness.paseo });
     await flush();
     assert.equal(harness.pushed.length, 1);
 
-    // 2. Poll at 12:10 -> fluctuates to 84% (just below cap) in the same 5h window.
-    fiveHourPct = 84;
+    // 2. Poll at 12:10 -> fluctuates to 69% (just below cap) in the same 5h window.
+    fiveHourPct = 69;
     t.mock.timers.tick(600_000);
     await flush();
     assert.equal(harness.pushed.length, 1);
 
-    // 3. Poll at 12:20 -> back to 86% in the SAME 5h window -> must NOT send a second alert.
-    fiveHourPct = 86;
+    // 3. Poll at 12:20 -> back to 71% in the SAME 5h window -> must NOT send a second alert.
+    fiveHourPct = 71;
     t.mock.timers.tick(600_000);
     await flush();
     assert.equal(harness.pushed.length, 1);

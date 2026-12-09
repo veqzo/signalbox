@@ -3,12 +3,21 @@ import { execCommand, type PluginHandlerContext } from "@getpaseo/plugin/server"
 import type { z } from "zod";
 import type { guardSettings } from "../shared/settings.ts";
 import type { GuardStatus } from "../shared/rpc.ts";
-import { GEMINI_ENV, overCap, pollWindowMs, type PolicySettings, type ThirdPartyUsage, type Usage } from "./policy.ts";
+import {
+  DEFAULT_OPENCODE_CAPS,
+  GEMINI_ENV,
+  overCap,
+  pollWindowMs,
+  type PolicySettings,
+  type ThirdPartyUsage,
+  type Usage,
+} from "./policy.ts";
 import {
   AUTH_ERROR_MESSAGE,
   isAuthFailureText,
   parseAgyReport,
   parseClaudeUsage,
+  parseOpenCodeGoUsage,
   unknownUsage,
   withAge,
   type AgyReport,
@@ -16,6 +25,13 @@ import {
 
 export type Settings = z.output<typeof guardSettings.schema>;
 export type ExecFn = typeof execCommand;
+export type FetchFn = (
+  url: string,
+  init?: { headers?: Record<string, string>; signal?: AbortSignal },
+) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+
+const OPENCODE_USAGE_URL = "https://opencode.ai/inference/go/v1/usage";
+const OPENCODE_TIMEOUT_MS = 5_000;
 
 const AGY_TIMEOUT_MS = 20_000;
 const AUTH_RECHECK_COOLDOWN_MS = 60_000;
@@ -47,6 +63,50 @@ function hasNumbers(usage: Usage | undefined): usage is Usage {
   return Boolean(usage && (usage.fiveHourPct !== null || usage.weeklyPct !== null));
 }
 
+function mergeOpenCodeGoUsage(next: Usage, previous: Usage | undefined): Usage {
+  if (!previous || previous.error) return next;
+  if (next.error) return { ...previous, estimate: true };
+
+  let partial = false;
+  const pick = (
+    nextPct: number | null | undefined,
+    nextReset: string | null | undefined,
+    prevPct: number | null | undefined,
+    prevReset: string | null | undefined,
+  ): { pct: number | null; resetsAt: string | null } => {
+    if (nextPct !== null && nextPct !== undefined) {
+      return { pct: nextPct, resetsAt: nextReset ?? null };
+    }
+    if (prevPct !== null && prevPct !== undefined) {
+      partial = true;
+      return { pct: prevPct, resetsAt: prevReset ?? null };
+    }
+    return { pct: null, resetsAt: null };
+  };
+
+  const fiveHour = pick(next.fiveHourPct, next.fiveHourResetsAt, previous.fiveHourPct, previous.fiveHourResetsAt);
+  const weekly = pick(next.weeklyPct, next.weeklyResetsAt, previous.weeklyPct, previous.weeklyResetsAt);
+  const monthly = pick(next.monthlyPct, next.monthlyResetsAt, previous.monthlyPct, previous.monthlyResetsAt);
+  if (!partial) return next;
+
+  const resetsAt =
+    [fiveHour, weekly, monthly]
+      .filter((w): w is { pct: number; resetsAt: string } => w.pct !== null && w.resetsAt !== null)
+      .sort((a, b) => b.pct - a.pct)[0]?.resetsAt ?? null;
+
+  return {
+    ...next,
+    fiveHourPct: fiveHour.pct,
+    weeklyPct: weekly.pct,
+    monthlyPct: monthly.pct,
+    fiveHourResetsAt: fiveHour.resetsAt,
+    weeklyResetsAt: weekly.resetsAt,
+    monthlyResetsAt: monthly.resetsAt,
+    resetsAt,
+    estimate: true,
+  };
+}
+
 export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
@@ -65,23 +125,34 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : "";
 }
 
-/** Holds the last usage for the host's single Google account and for Claude. One instance per plugin process. */
+/** Holds the last usage for the host's single Google account, Claude, and OpenCode Go. One instance per plugin process. */
 export class Guard {
   gemini: Usage | undefined;
   thirdParty: ThirdPartyUsage | null = null;
   lastSuccessfulThirdParty: ThirdPartyUsage | null = null;
   claude: Usage | undefined;
+  opencodeGo: Usage | undefined;
   authBlocked = false;
   readonly sentSwitchHints = new Set<string>();
+  readonly sentPaceAlerts = new Set<string>();
   private authRecheckCooldownUntil: number | null = null;
   private geminiPoll: Promise<AgyReport> | null = null;
   private claudePoll: Promise<void> | null = null;
+  private opencodePoll: Promise<void> | null = null;
   private readonly exec: ExecFn;
   private readonly now: () => number;
+  private readonly fetchFn: FetchFn;
+  private readonly openCodeApiKey: string | undefined;
 
-  constructor(exec: ExecFn = execCommand, now: () => number = Date.now) {
+  constructor(
+    exec: ExecFn = execCommand,
+    now: () => number = Date.now,
+    options?: { fetch?: FetchFn; openCodeApiKey?: string },
+  ) {
     this.exec = exec;
     this.now = now;
+    this.fetchFn = options?.fetch ?? (globalThis.fetch as unknown as FetchFn);
+    this.openCodeApiKey = options?.openCodeApiKey;
   }
 
   async readGemini(settings: Settings): Promise<AgyReport> {
@@ -127,6 +198,7 @@ export class Guard {
           this.thirdParty = null;
           this.lastSuccessfulThirdParty = null;
           this.sentSwitchHints.clear();
+          this.sentPaceAlerts.clear();
           return report;
         }
         if (!report.gemini.error) {
@@ -213,18 +285,72 @@ export class Guard {
     return now.getTime() - Date.parse(this.claude.fetchedAt) > settings.pollSeconds * 1000;
   }
 
+  private resolveOpenCodeApiKey(): string | null {
+    return this.openCodeApiKey?.trim() || process.env.OPENCODE_GO_API_KEY?.trim() || null;
+  }
+
+  async pollOpenCodeGo(): Promise<void> {
+    if (!this.opencodePoll) {
+      const run = async () => {
+        const fetchedAt = new Date(this.now()).toISOString();
+        const key = this.resolveOpenCodeApiKey();
+        if (!key) {
+          this.opencodeGo = unknownUsage("OpenCode Go API key not configured", fetchedAt);
+          return;
+        }
+        let next: Usage;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), OPENCODE_TIMEOUT_MS);
+        try {
+          const response = await withTimeout(
+            this.fetchFn(OPENCODE_USAGE_URL, {
+              headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+              signal: controller.signal,
+            }),
+            OPENCODE_TIMEOUT_MS,
+            "OpenCode Go usage",
+          );
+          const body = await response.text();
+          next = parseOpenCodeGoUsage(body, fetchedAt);
+          if (!response.ok && !next.error) {
+            next = unknownUsage(`OpenCode Go usage HTTP ${response.status}`, fetchedAt);
+          }
+        } catch {
+          next = unknownUsage("OpenCode Go usage request failed", fetchedAt);
+        } finally {
+          clearTimeout(timer);
+        }
+        this.opencodeGo = keepLimit(mergeOpenCodeGoUsage(next, this.opencodeGo), this.opencodeGo, new Date(this.now()));
+      };
+      this.opencodePoll = run().finally(() => {
+        this.opencodePoll = null;
+      });
+    }
+    return this.opencodePoll;
+  }
+
+  /** True when the OpenCode Go numbers are missing or older than one poll interval. */
+  opencodeStale(settings: Settings, now: Date): boolean {
+    if (!this.opencodeGo?.fetchedAt) return true;
+    return now.getTime() - Date.parse(this.opencodeGo.fetchedAt) > settings.pollSeconds * 1000;
+  }
+
   /** Usage as the policy sees it: reports older than two intervals count as estimates. */
-  snapshot(settings: Settings, now: Date): { gemini: Usage | undefined; claude: Usage | undefined } {
+  snapshot(
+    settings: Settings,
+    now: Date,
+  ): { gemini: Usage | undefined; claude: Usage | undefined; opencodeGo: Usage | undefined } {
     const maxAge = pollWindowMs(settings.pollSeconds);
     return {
       gemini: this.gemini ? withAge(this.gemini, now, maxAge) : undefined,
       claude: this.claude ? withAge(this.claude, now, maxAge) : undefined,
+      opencodeGo: this.opencodeGo ? withAge(this.opencodeGo, now, maxAge) : undefined,
     };
   }
 
   status(settings: Settings, now: Date = new Date()): GuardStatus {
     const policy = policySettings(settings);
-    const { gemini, claude } = this.snapshot(settings, now);
+    const { gemini, claude, opencodeGo } = this.snapshot(settings, now);
     const maxAgeMs = pollWindowMs(settings.pollSeconds);
     return {
       gemini: {
@@ -235,6 +361,12 @@ export class Guard {
       claude: {
         over: overCap(claude, policy.caps.claude, now, maxAgeMs),
         usage: claude ?? null,
+      },
+      opencode: {
+        over: overCap(opencodeGo, policy.caps.opencode ?? DEFAULT_OPENCODE_CAPS, now, maxAgeMs, {
+          keepCappedUntilReset: true,
+        }),
+        usage: opencodeGo ?? null,
       },
     };
   }
